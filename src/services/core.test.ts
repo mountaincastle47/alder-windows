@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
 import { findActiveSkippableMarker, mergeTimelineMarkers } from "./timelineMarkers";
 import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
-import { findNextEpisode } from "./stremio";
+import { findNextEpisode, parseVideoId } from "./stremio";
 
 describe("StreamsResolver", () => {
   it("ranks direct/debrid 4K HDR above P2P for best_picture", () => {
@@ -147,5 +147,7 @@ describe("Episode Progression", () => {
     expect(findNextEpisode(eps, "tt1:1:1")?.id).toBe("tt1:1:2");
     expect(findNextEpisode(eps, "tt1:1:2")?.id).toBe("tt1:2:1");
     expect(findNextEpisode(eps, "tt1:2:1")).toBeNull();
+    expect(parseVideoId("tt0121955:14:3")).toEqual({ season: 14, episode: 3 });
+    expect(parseVideoId("tt0121955")).toEqual({});
   });
 });

@@ -57,8 +57,9 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
-body.playing-video,
-body.playing-video #root {
+html.playing-video,
+html.playing-video body,
+html.playing-video #root {
   background: transparent !important;
 }
 

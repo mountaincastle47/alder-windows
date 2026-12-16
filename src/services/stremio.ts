@@ -222,6 +222,19 @@ export async function fetchStreams(
   return out;
 }
 
+export function parseVideoId(videoId?: string): { season?: number; episode?: number } {
+  if (!videoId) return {};
+  const parts = videoId.split(":");
+  if (parts.length >= 3) {
+    const season = parseInt(parts[parts.length - 2], 10);
+    const episode = parseInt(parts[parts.length - 1], 10);
+    if (!Number.isNaN(season) && !Number.isNaN(episode)) {
+      return { season, episode };
+    }
+  }
+  return {};
+}
+
 export function findNextEpisode(
   videos: VideoEpisode[],
   currentVideoId: string

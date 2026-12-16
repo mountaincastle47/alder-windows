@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Bookmark, Check, ListFilter, Play, Star } from "lucide-react";
 import { extractFilmGlow } from "../services/ambientGlow";
 import { fetchEnrichedMetadata, filterShownRatings } from "../services/metadata";
-import { fetchMeta } from "../services/stremio";
+import { fetchMeta, parseVideoId } from "../services/stremio";
 import type {
   EnrichedMetadata,
   MetaDetail,
@@ -38,19 +38,41 @@ export const DetailsPage: React.FC<Props> = ({
   const [glow, setGlow] = useState("rgba(107, 138, 255, 0.24)");
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
 
+  const progress = preview._progress || detail._progress;
+  const resumeVideoId = progress?.videoId;
+  const parsedResume = useMemo(() => parseVideoId(resumeVideoId), [resumeVideoId]);
+  const resumeSeason = progress?.season ?? parsedResume.season;
+  const resumeEpisode = progress?.episode ?? parsedResume.episode;
+  const resumePct =
+    progress && progress.duration > 0
+      ? Math.min(100, Math.round((progress.timeOffset / progress.duration) * 100))
+      : 0;
+
+  const fmtShortTime = (sec: number) => {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    return h > 0
+      ? `${h}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`
+      : `${m}:${String(rem).padStart(2, "0")}`;
+  };
+
   useEffect(() => {
     let cancelled = false;
     fetchMeta(addons, preview.type, preview.id).then((m) => {
       if (!cancelled && m) {
-        setDetail(m);
+        setDetail({ ...m, _progress: preview._progress });
+        const hasResumeSeason =
+          resumeSeason !== undefined && m.videos?.some((v) => v.season === resumeSeason);
         const firstSeason = m.videos?.find((v) => (v.season ?? 0) > 0)?.season ?? 1;
-        setSelectedSeason(firstSeason);
+        setSelectedSeason(hasResumeSeason ? resumeSeason! : firstSeason);
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [preview.id, preview.type, addons]);
+  }, [preview.id, preview.type, addons, resumeSeason]);
 
   useEffect(() => {
     let cancelled = false;
@@ -100,10 +122,35 @@ export const DetailsPage: React.FC<Props> = ({
 
   const playTargetEpisode = (ep?: VideoEpisode) => {
     if (ep) {
-      onPlay(detail, ep.id, `S${ep.season ?? 1}E${ep.episode ?? ep.number ?? 1} · ${ep.title || ep.name || ""}`);
+      const epNum = ep.episode ?? ep.number ?? 1;
+      const epName = ep.title || ep.name || "";
+      onPlay(
+        detail,
+        ep.id,
+        `S${ep.season ?? 1} · E${epNum}${epName ? ` — ${epName}` : ""}`
+      );
+    } else if (resumeVideoId && detail.videos?.length) {
+      const match = detail.videos.find((v) => v.id === resumeVideoId);
+      if (match) {
+        const epNum = match.episode ?? match.number ?? resumeEpisode ?? 1;
+        const epName = match.title || match.name || "";
+        onPlay(
+          detail,
+          match.id,
+          `S${match.season ?? resumeSeason ?? 1} · E${epNum}${epName ? ` — ${epName}` : ""}`
+        );
+        return;
+      }
+      onPlay(detail, resumeVideoId);
     } else if (detail.videos && detail.videos.length > 0) {
       const first = detail.videos.find((v) => (v.season ?? 1) >= 1) || detail.videos[0];
-      onPlay(detail, first.id, `S${first.season ?? 1}E${first.episode ?? 1}`);
+      const epNum = first.episode ?? first.number ?? 1;
+      const epName = first.title || first.name || "";
+      onPlay(
+        detail,
+        first.id,
+        `S${first.season ?? 1} · E${epNum}${epName ? ` — ${epName}` : ""}`
+      );
     } else {
       onPlay(detail);
     }
@@ -151,13 +198,22 @@ export const DetailsPage: React.FC<Props> = ({
           <div className="btn-row">
             <button className="btn-primary" onClick={() => playTargetEpisode()}>
               <Play size={16} fill="currentColor" />
-              {detail._progress ? "Resume" : "Play"}
+              {progress
+                ? resumeSeason !== undefined && resumeEpisode !== undefined
+                  ? `Resume S${resumeSeason} · E${resumeEpisode} (${fmtShortTime(progress.timeOffset)})`
+                  : `Resume (${fmtShortTime(progress.timeOffset)})`
+                : "Play"}
             </button>
             <button
               className="btn-secondary"
               onClick={() => {
-                const first = seasonEpisodes[0];
-                onShowSources(detail, first?.id);
+                const targetEp =
+                  (resumeVideoId && detail.videos?.find((v) => v.id === resumeVideoId)) ||
+                  seasonEpisodes[0];
+                const epLabel = targetEp
+                  ? `S${targetEp.season ?? 1} · E${targetEp.episode ?? targetEp.number ?? 1}`
+                  : undefined;
+                onShowSources(detail, targetEp?.id, epLabel);
               }}
             >
               <ListFilter size={16} /> Choose Source
@@ -200,56 +256,118 @@ export const DetailsPage: React.FC<Props> = ({
                     onClick={() => setSelectedSeason(s)}
                   >
                     {s === 0 ? "Specials" : `Season ${s}`}
+                    {resumeSeason === s ? " •" : ""}
                   </button>
                 ))}
               </div>
             </div>
 
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 14 }}>
-              {seasonEpisodes.map((ep) => (
-                <div
-                  key={ep.id}
-                  style={{
-                    background: "var(--bg-card)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 14,
-                    padding: 14,
-                    cursor: "pointer",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                  }}
-                  onClick={() => playTargetEpisode(ep)}
-                >
-                  {ep.thumbnail && (
-                    <img
-                      src={ep.thumbnail}
-                      alt={ep.title || ep.name}
-                      style={{ width: "100%", height: 150, objectFit: "cover", borderRadius: 8 }}
-                    />
-                  )}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span style={{ fontWeight: 600, fontSize: 14 }}>
-                      E{ep.episode ?? ep.number} · {ep.title || ep.name}
-                    </span>
-                    <button
-                      className="btn-secondary"
-                      style={{ padding: "4px 9px", fontSize: 11.5 }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onShowSources(detail, ep.id, `S${ep.season ?? 1}E${ep.episode ?? ep.number}`);
-                      }}
-                    >
-                      Sources
-                    </button>
-                  </div>
-                  {ep.overview && (
-                    <div style={{ fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
-                      {ep.overview}
+              {seasonEpisodes.map((ep) => {
+                const epSeason = ep.season ?? 1;
+                const epNum = ep.episode ?? ep.number ?? 1;
+                const isCurrent =
+                  ep.id === resumeVideoId ||
+                  (resumeSeason === epSeason && resumeEpisode === epNum);
+                const isWatched =
+                  resumeSeason !== undefined &&
+                  resumeEpisode !== undefined &&
+                  (epSeason < resumeSeason ||
+                    (epSeason === resumeSeason && epNum < resumeEpisode));
+
+                return (
+                  <div
+                    key={ep.id}
+                    style={{
+                      background: isCurrent ? "rgba(255, 255, 255, 0.08)" : "var(--bg-card)",
+                      border: isCurrent
+                        ? "1.5px solid rgba(243, 244, 247, 0.85)"
+                        : "1px solid var(--border)",
+                      borderRadius: 14,
+                      padding: 14,
+                      cursor: "pointer",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                      position: "relative",
+                      overflow: "hidden",
+                    }}
+                    onClick={() => playTargetEpisode(ep)}
+                  >
+                    {ep.thumbnail && (
+                      <div style={{ position: "relative" }}>
+                        <img
+                          src={ep.thumbnail}
+                          alt={ep.title || ep.name}
+                          style={{
+                            width: "100%",
+                            height: 150,
+                            objectFit: "cover",
+                            borderRadius: 8,
+                            display: "block",
+                          }}
+                        />
+                        {isCurrent && resumePct > 0 && (
+                          <div
+                            style={{
+                              position: "absolute",
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              height: 4,
+                              background: "rgba(0,0,0,0.65)",
+                              borderBottomLeftRadius: 8,
+                              borderBottomRightRadius: 8,
+                              overflow: "hidden",
+                            }}
+                          >
+                            <div style={{ width: `${resumePct}%`, height: "100%", background: "#f3f4f7" }} />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <span style={{ fontWeight: 600, fontSize: 14 }}>
+                        E{epNum} · {ep.title || ep.name}
+                      </span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                        {isCurrent && progress && (
+                          <span
+                            className="badge-chip"
+                            style={{
+                              background: "#f3f4f7",
+                              color: "#0b0c0f",
+                              borderColor: "#f3f4f7",
+                            }}
+                          >
+                            Watching · {fmtShortTime(progress.timeOffset)}
+                          </span>
+                        )}
+                        {!isCurrent && isWatched && (
+                          <span className="badge-chip" style={{ opacity: 0.7 }}>
+                            <Check size={11} /> Watched
+                          </span>
+                        )}
+                        <button
+                          className="btn-secondary"
+                          style={{ padding: "4px 9px", fontSize: 11.5 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onShowSources(detail, ep.id, `S${epSeason} · E${epNum}`);
+                          }}
+                        >
+                          Sources
+                        </button>
+                      </div>
                     </div>
-                  )}
-                </div>
-              ))}
+                    {ep.overview && (
+                      <div style={{ fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
+                        {ep.overview}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

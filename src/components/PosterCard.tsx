@@ -52,7 +52,9 @@ export const PosterCard: React.FC<Props> = ({ item, hideRatings, onOpen, onPlay 
       </div>
       <div className="poster-title">{item.name}</div>
       <div className="poster-sub">
-        {item.releaseInfo || item.year || item.type}
+        {item._progress?.season !== undefined && item._progress?.episode !== undefined
+          ? `S${item._progress.season} · E${item._progress.episode}${progressPct > 0 ? ` · ${progressPct}%` : ""}`
+          : item.releaseInfo || item.year || item.type}
         {!hideRatings && item.imdbRating ? ` · ★ ${item.imdbRating}` : ""}
       </div>
 
