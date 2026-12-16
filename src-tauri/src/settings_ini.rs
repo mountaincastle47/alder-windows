@@ -142,8 +142,8 @@ pub fn write_smart_track_prefs(
     let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
 
     let updates = [
-        ("alang", audio_langs),
-        ("slang", sub_langs),
+        ("audio_preferred_langs", audio_langs),
+        ("sub_preferred_langs", sub_langs),
         ("sub_reject_keywords", reject_sub_words),
     ];
     for (k, v) in updates {

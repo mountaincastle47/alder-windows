@@ -333,6 +333,9 @@ export const App: React.FC = () => {
 
   // Apply profile settings to mpv
   const applySettingsToMpv = useCallback((s: ProfileSettings) => {
+    mpvApi.setProperty("alang", s.audioLangs);
+    mpvApi.setProperty("slang", s.subLangs);
+    desktopApi.writeSmartTrackPrefs(s.audioLangs, s.subLangs, s.rejectSubWords);
     mpvApi.setAnime4K(s.anime4kPreset);
     mpvApi.setVisualProfile(s.visualProfile);
     mpvApi.setAudioPreset(s.audioPreset);

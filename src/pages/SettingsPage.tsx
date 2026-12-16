@@ -193,6 +193,7 @@ export const SettingsPage: React.FC<Props> = ({
               value={s.audioLangs}
               onChange={(e) => {
                 onUpdateSettings({ audioLangs: e.target.value });
+                mpvApi.setProperty("alang", e.target.value);
                 desktopApi.writeSmartTrackPrefs(e.target.value, s.subLangs, s.rejectSubWords);
               }}
             />
@@ -210,6 +211,7 @@ export const SettingsPage: React.FC<Props> = ({
               value={s.subLangs}
               onChange={(e) => {
                 onUpdateSettings({ subLangs: e.target.value });
+                mpvApi.setProperty("slang", e.target.value);
                 desktopApi.writeSmartTrackPrefs(s.audioLangs, e.target.value, s.rejectSubWords);
               }}
             />
