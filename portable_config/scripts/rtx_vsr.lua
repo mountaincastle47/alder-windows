@@ -531,16 +531,14 @@ local function evaluate_vsr(user_interactive)
         return
     end
 
-    -- 5. Check video parameters and display bounds
+    -- 5. Check video parameters and display bounds (wait for real dimensions before attaching)
     local video = get_video_bounds()
     local disp_w, disp_h = get_display_bounds()
     if not video or not disp_w or not disp_h then
-        -- Only attach baseline filter if a video track is actually selected
-        local vid = mp.get_property_native("vid")
-        if vid and vid ~= false and vid ~= "no" then
-            engage_vsr_filter(nil)
-            log_verbose("Attached baseline filter while waiting for video/display bounds")
-        end
+        state.active = false
+        state.last_reason = "Waiting for video resolution"
+        mp.set_property_bool("user-data/rtx-vsr-active", false)
+        mp.set_property("user-data/rtx-vsr-reason", state.last_reason)
         return
     end
 
@@ -660,19 +658,14 @@ mp.observe_property("vf", "native", function()
     local _, vsr_index, vsr_entry = inspect_vf_chain()
     local vsr_present = (vsr_index ~= nil) and (vsr_entry.enabled ~= false)
 
-    -- Detect direct external toggle (e.g. from external commands)
+    -- If mpv dropped @rtx_vsr on its own, mark inactive without wiping user's persisted preference
     if state.active and not vsr_present then
-        state.user_enabled = false
-        state.manual_override = false
-        state.force_over_anime4k = false
         state.active = false
         state.current_scale_str = nil
-        state.last_reason = "Disabled externally"
-        write_persisted_state(false)
+        state.last_reason = "Filter bypassed by mpv"
         mp.set_property_bool("user-data/rtx-vsr-active", false)
-        mp.set_property_bool("user-data/rtx-vsr-persisted-enabled", false)
-        show_osd_status(false)
-        log("Disabled @rtx_vsr via external toggle (state saved: 0)")
+        mp.set_property("user-data/rtx-vsr-reason", state.last_reason)
+        log("Detected @rtx_vsr removal by mpv; keeping persisted user preference intact")
         return
     elseif vsr_present and (not state.user_enabled or not state.active) then
         state.user_enabled = true
