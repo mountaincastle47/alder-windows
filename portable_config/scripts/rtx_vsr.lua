@@ -561,7 +561,7 @@ end
 local function toggle_vsr()
     if is_headless() then return end
 
-    if state.user_enabled and state.active then
+    if state.user_enabled then
         -- Toggle OFF
         state.user_enabled = false
         state.manual_override = false
@@ -596,14 +596,16 @@ local function toggle_vsr()
 
         if is_playback_active() then
             evaluate_vsr(true)
-            if not state.active and not is_dolby_vision_stream() then
-                engage_vsr_filter(nil)
-            end
         end
 
-        sync_playing_msg_badge(true)
-        show_osd_status(true)
-        log("RTX VSR toggled ON by user (state saved: 1)")
+        if state.active then
+            sync_playing_msg_badge(true)
+            show_osd_status(true)
+        else
+            sync_playing_msg_badge(false)
+            mp.osd_message("RTX VSR Standby: " .. (state.last_reason or "Not needed for this stream"), 3)
+        end
+        log("RTX VSR toggled ON by user (state saved: 1, active=" .. tostring(state.active) .. ")")
     end
 end
 
