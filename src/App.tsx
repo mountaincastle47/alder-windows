@@ -21,6 +21,7 @@ import {
   updateProfile,
 } from "./services/profiles";
 import {
+  buildStremioLibraryPutItem,
   DEFAULT_CINEMETA_ADDON,
   fetchAddonManifest,
   fetchCatalog,
@@ -29,6 +30,7 @@ import {
   findNextEpisode,
   getAddons,
   getLibrary,
+  normalizeLibraryTimeSec,
   parseVideoId,
   saveLibraryItem,
 } from "./services/stremio";
@@ -126,6 +128,7 @@ export const App: React.FC = () => {
   const durationRef = useRef(0);
   const stallTimerRef = useRef<number | undefined>(undefined);
   const bufferCountRef = useRef(0);
+  const rawLibraryMapRef = useRef<Map<string, any>>(new Map());
 
   useEffect(() => {
     sessionRef.current = session;
@@ -199,41 +202,59 @@ export const App: React.FC = () => {
           setRails(loadedRails.filter((r) => r.items.length > 0));
         }
 
-        // Load Stremio Library & Continue Watching
+        // Load Stremio Library & Continue Watching (ms-accurate, includes temp: true items)
         if (activeProfile.authKey) {
           const libRaw = await getLibrary(activeProfile.authKey);
-          const mapped: MetaPreview[] = libRaw
+          const rawMap = new Map<string, any>();
+          for (const x of libRaw) {
+            if (x?._id) rawMap.set(x._id, x);
+          }
+          rawLibraryMapRef.current = rawMap;
+
+          const toPreview = (x: any): MetaPreview => {
+            const parsed = parseVideoId(x.state?.video_id);
+            const rawOffset = Number(x.state?.timeOffset || 0);
+            const rawDur = Number(x.state?.duration || 0);
+            const { timeOffsetSec, durationSec } = normalizeLibraryTimeSec(rawOffset, rawDur);
+            return {
+              id: x._id,
+              type: x.type || "movie",
+              name: x.name,
+              poster: x.poster,
+              background: x.background,
+              releaseInfo: x.year ? String(x.year) : undefined,
+              _progress:
+                timeOffsetSec >= 5 && durationSec > 0
+                  ? {
+                      timeOffset: timeOffsetSec,
+                      duration: durationSec,
+                      videoId: x.state?.video_id,
+                      season: parsed.season,
+                      episode: parsed.episode,
+                    }
+                  : undefined,
+            };
+          };
+
+          const myLibrary = libRaw
             .filter((x) => !x.removed && x._id && x.name)
-            .map((x) => {
-              const parsed = parseVideoId(x.state?.video_id);
-              return {
-                id: x._id,
-                type: x.type || "movie",
-                name: x.name,
-                poster: x.poster,
-                background: x.background,
-                releaseInfo: x.year ? String(x.year) : undefined,
-                _progress:
-                  x.state?.timeOffset > 30 && x.state?.duration > 0
-                    ? {
-                        timeOffset: x.state.timeOffset,
-                        duration: x.state.duration,
-                        videoId: x.state.video_id,
-                        season: parsed.season,
-                        episode: parsed.episode,
-                      }
-                    : undefined,
-              };
-            });
-          if (!cancelled) {
-            setLibraryItems(mapped);
-            setContinueWatching(
-              mapped.filter(
-                (m) =>
-                  m._progress &&
-                  m._progress.timeOffset / m._progress.duration < 0.92
-              )
+            .map(toPreview);
+
+          const cwList = libRaw
+            .filter((x) => x.type !== "other" && (!x.removed || x.temp) && x._id && x.name)
+            .sort((a, b) =>
+              String(b.state?.lastWatched || "").localeCompare(String(a.state?.lastWatched || ""))
+            )
+            .map(toPreview)
+            .filter(
+              (m) =>
+                m._progress &&
+                m._progress.timeOffset / m._progress.duration < 0.92
             );
+
+          if (!cancelled) {
+            setLibraryItems(myLibrary);
+            setContinueWatching(cwList);
           }
         } else {
           // Guest profile local persistence
@@ -442,49 +463,67 @@ export const App: React.FC = () => {
     [activeProfile, addons]
   );
 
+  const persistPlaybackProgress = useCallback(async () => {
+    const cur = sessionRef.current;
+    if (!cur || !activeProfile || durationRef.current <= 30 || timePosRef.current < 5) return;
+
+    const parsed = parseVideoId(cur.videoId);
+    const updatedProgress = {
+      timeOffset: Math.floor(timePosRef.current),
+      duration: Math.floor(durationRef.current),
+      videoId: cur.videoId,
+      season: parsed.season,
+      episode: parsed.episode,
+    };
+    const updatedItem: MetaPreview = { ...cur.item, _progress: updatedProgress };
+
+    const existingRaw = rawLibraryMapRef.current.get(cur.item.id);
+    const putObj = buildStremioLibraryPutItem(existingRaw, {
+      id: cur.item.id,
+      type: cur.item.type,
+      name: cur.item.name,
+      poster: cur.item.poster,
+      background: cur.item.background,
+      timeOffsetSec: updatedProgress.timeOffset,
+      durationSec: updatedProgress.duration,
+      videoId: cur.videoId,
+    });
+    rawLibraryMapRef.current.set(cur.item.id, putObj);
+
+    setLibraryItems((prev) => {
+      const inLib = !putObj.removed;
+      const next = inLib
+        ? [updatedItem, ...prev.filter((x) => x.id !== cur.item.id)]
+        : prev.map((x) => (x.id === cur.item.id ? updatedItem : x));
+      if (!activeProfile.authKey) {
+        localStorage.setItem(`alder_guest_lib_${activeProfile.id}`, JSON.stringify(next));
+      }
+      return next;
+    });
+    setContinueWatching((prev) => {
+      const ratio = updatedProgress.timeOffset / updatedProgress.duration;
+      const filtered = prev.filter((x) => x.id !== cur.item.id);
+      return ratio < 0.92 ? [updatedItem, ...filtered] : filtered;
+    });
+    setSelectedItem((prev) => (prev && prev.id === cur.item.id ? updatedItem : prev));
+
+    if (activeProfile.authKey) {
+      await saveLibraryItem(activeProfile.authKey, putObj).catch(() => {});
+    }
+  }, [activeProfile]);
+
+  // Periodic 20s progress sync so closing the window directly still saves Continue Watching
+  useEffect(() => {
+    if (!session) return;
+    const id = window.setInterval(() => {
+      persistPlaybackProgress();
+    }, 20_000);
+    return () => window.clearInterval(id);
+  }, [session?.videoId, persistPlaybackProgress]);
+
   const stopPlayback = useCallback(async () => {
     if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
-    const cur = sessionRef.current;
-    if (cur && activeProfile && durationRef.current > 30) {
-      const parsed = parseVideoId(cur.videoId);
-      const updatedProgress = {
-        timeOffset: Math.floor(timePosRef.current),
-        duration: Math.floor(durationRef.current),
-        videoId: cur.videoId,
-        season: parsed.season,
-        episode: parsed.episode,
-      };
-      const updatedItem: MetaPreview = { ...cur.item, _progress: updatedProgress };
-
-      setLibraryItems((prev) => {
-        const next = [updatedItem, ...prev.filter((x) => x.id !== cur.item.id)];
-        if (!activeProfile.authKey) {
-          localStorage.setItem(`alder_guest_lib_${activeProfile.id}`, JSON.stringify(next));
-        }
-        return next;
-      });
-      setContinueWatching((prev) => {
-        const ratio = updatedProgress.timeOffset / updatedProgress.duration;
-        const filtered = prev.filter((x) => x.id !== cur.item.id);
-        return ratio < 0.92 ? [updatedItem, ...filtered] : filtered;
-      });
-      setSelectedItem((prev) => (prev && prev.id === cur.item.id ? updatedItem : prev));
-
-      if (activeProfile.authKey) {
-        await saveLibraryItem(activeProfile.authKey, {
-          _id: cur.item.id,
-          name: cur.item.name,
-          type: cur.item.type,
-          poster: cur.item.poster,
-          state: {
-            timeOffset: updatedProgress.timeOffset,
-            duration: updatedProgress.duration,
-            video_id: cur.videoId,
-            lastWatched: new Date().toISOString(),
-          },
-        }).catch(() => {});
-      }
-    }
+    await persistPlaybackProgress();
     await mpvApi.stop();
     setSession(null);
     setFailoverBanner(null);
@@ -492,7 +531,7 @@ export const App: React.FC = () => {
     if (activeProfile) {
       desktopApi.setDiscordActivity("Browsing Alder", activeProfile.name);
     }
-  }, [activeProfile]);
+  }, [activeProfile, persistPlaybackProgress]);
 
   // Subscribe to mpv events & properties
   useEffect(() => {
@@ -714,13 +753,19 @@ export const App: React.FC = () => {
                     : [item, ...libraryItems];
                   setLibraryItems(nextLib);
                   if (activeProfile.authKey) {
-                    await saveLibraryItem(activeProfile.authKey, {
-                      _id: item.id,
-                      name: item.name,
-                      type: item.type,
-                      poster: item.poster,
-                      removed: exists,
-                    });
+                    const putObj = buildStremioLibraryPutItem(
+                      rawLibraryMapRef.current.get(item.id),
+                      {
+                        id: item.id,
+                        type: item.type,
+                        name: item.name,
+                        poster: item.poster,
+                        background: item.background,
+                        inLibrary: !exists,
+                      }
+                    );
+                    rawLibraryMapRef.current.set(item.id, putObj);
+                    await saveLibraryItem(activeProfile.authKey, putObj);
                   } else {
                     localStorage.setItem(
                       `alder_guest_lib_${activeProfile.id}`,

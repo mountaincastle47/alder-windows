@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
 import { findActiveSkippableMarker, mergeTimelineMarkers } from "./timelineMarkers";
 import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
-import { findNextEpisode, parseVideoId } from "./stremio";
+import {
+  buildStremioLibraryPutItem,
+  findNextEpisode,
+  normalizeLibraryTimeSec,
+  parseVideoId,
+} from "./stremio";
 
 describe("StreamsResolver", () => {
   it("ranks direct/debrid 4K HDR above P2P for best_picture", () => {
@@ -149,5 +154,28 @@ describe("Episode Progression", () => {
     expect(findNextEpisode(eps, "tt1:2:1")).toBeNull();
     expect(parseVideoId("tt0121955:14:3")).toEqual({ season: 14, episode: 3 });
     expect(parseVideoId("tt0121955")).toEqual({});
+
+    expect(normalizeLibraryTimeSec(200_000, 1_337_000)).toEqual({
+      timeOffsetSec: 200,
+      durationSec: 1337,
+    });
+    expect(normalizeLibraryTimeSec(200, 1337)).toEqual({
+      timeOffsetSec: 200,
+      durationSec: 1337,
+    });
+
+    const put = buildStremioLibraryPutItem(undefined, {
+      id: "tt0121955",
+      type: "series",
+      name: "South Park",
+      timeOffsetSec: 200,
+      durationSec: 1337,
+      videoId: "tt0121955:23:9",
+    });
+    expect(put.removed).toBe(true);
+    expect(put.temp).toBe(true);
+    expect(put.state.timeOffset).toBe(200_000);
+    expect(put.state.duration).toBe(1_337_000);
+    expect(put.state.video_id).toBe("tt0121955:23:9");
   });
 });

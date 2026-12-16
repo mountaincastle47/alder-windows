@@ -222,6 +222,82 @@ export async function fetchStreams(
   return out;
 }
 
+export function normalizeLibraryTimeSec(
+  timeOffset: number,
+  duration: number
+): { timeOffsetSec: number; durationSec: number } {
+  const isMs = duration >= 30_000 || timeOffset >= 10_000;
+  return {
+    timeOffsetSec: isMs ? Math.floor(timeOffset / 1000) : Math.floor(timeOffset),
+    durationSec: isMs ? Math.floor(duration / 1000) : Math.floor(duration),
+  };
+}
+
+export function buildStremioLibraryPutItem(
+  existingRaw: any | undefined,
+  opts: {
+    id: string;
+    type: string;
+    name: string;
+    poster?: string;
+    background?: string;
+    timeOffsetSec?: number;
+    durationSec?: number;
+    videoId?: string;
+    inLibrary?: boolean;
+  }
+): Record<string, any> {
+  const now = new Date().toISOString();
+  const base = existingRaw ? { ...existingRaw } : {};
+  const prevState = base.state ? { ...base.state } : {};
+
+  const inLib =
+    opts.inLibrary !== undefined
+      ? opts.inLibrary
+      : existingRaw
+      ? !existingRaw.removed
+      : false;
+
+  const hasProgress =
+    opts.timeOffsetSec !== undefined && opts.durationSec !== undefined;
+  const offsetMs = hasProgress
+    ? Math.max(0, Math.round(opts.timeOffsetSec! * 1000))
+    : prevState.timeOffset ?? 0;
+  const durationMs = hasProgress
+    ? Math.max(0, Math.round(opts.durationSec! * 1000))
+    : prevState.duration ?? 0;
+
+  return {
+    ...base,
+    _id: opts.id,
+    name: opts.name,
+    type: opts.type,
+    poster: opts.poster ?? base.poster ?? "",
+    ...(opts.background || base.background
+      ? { background: opts.background ?? base.background }
+      : {}),
+    posterShape: base.posterShape ?? "poster",
+    removed: !inLib,
+    temp: !inLib,
+    _ctime: base._ctime ?? now,
+    _mtime: now,
+    behaviorHints: base.behaviorHints ?? {},
+    state: {
+      timeWatched: prevState.timeWatched ?? 0,
+      overallTimeWatched: prevState.overallTimeWatched ?? 0,
+      timesWatched: prevState.timesWatched ?? 0,
+      flaggedWatched: prevState.flaggedWatched ?? 0,
+      watched: prevState.watched ?? null,
+      noNotif: prevState.noNotif ?? false,
+      ...prevState,
+      lastWatched: now,
+      timeOffset: offsetMs,
+      duration: durationMs,
+      video_id: opts.videoId ?? prevState.video_id ?? null,
+    },
+  };
+}
+
 export function parseVideoId(videoId?: string): { season?: number; episode?: number } {
   if (!videoId) return {};
   const parts = videoId.split(":");

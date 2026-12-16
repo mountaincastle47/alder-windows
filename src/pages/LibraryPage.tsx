@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { Search, X } from "lucide-react";
 import { PosterCard } from "../components/PosterCard";
 import type { MetaPreview } from "../services/types";
 
@@ -10,6 +11,7 @@ interface Props {
 }
 
 export const LibraryPage: React.FC<Props> = ({ items, hideRatings, onOpenDetails, onPlayNow }) => {
+  const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "movie" | "series">("all");
   const [genreFilter, setGenreFilter] = useState<string>("All");
   const [decadeFilter, setDecadeFilter] = useState<string>("All");
@@ -33,6 +35,7 @@ export const LibraryPage: React.FC<Props> = ({ items, hideRatings, onOpenDetails
   }, [items]);
 
   const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
     return items.filter((it) => {
       if (typeFilter !== "all" && it.type !== typeFilter) return false;
       if (genreFilter !== "All" && !it.genres?.includes(genreFilter)) return false;
@@ -42,15 +45,55 @@ export const LibraryPage: React.FC<Props> = ({ items, hideRatings, onOpenDetails
         const dec = `${Math.floor(parseInt(m[0], 10) / 10) * 10}s`;
         if (dec !== decadeFilter) return false;
       }
+      if (q) {
+        const hay = [it.name, it.releaseInfo || "", String(it.year || ""), ...(it.genres || [])]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [items, typeFilter, genreFilter, decadeFilter]);
+  }, [items, query, typeFilter, genreFilter, decadeFilter]);
 
   return (
     <div className="page-pad">
       <h1 className="page-heading">My Alder</h1>
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", marginBottom: 28 }}>
+        <div style={{ position: "relative", minWidth: 240 }}>
+          <Search
+            size={15}
+            style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", opacity: 0.55 }}
+          />
+          <input
+            className="input-field"
+            style={{ width: "100%", paddingLeft: 32, paddingRight: 28, fontSize: 13.5 }}
+            placeholder="Search My Alder…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              title="Clear search"
+              style={{
+                position: "absolute",
+                right: 8,
+                top: "50%",
+                transform: "translateY(-50%)",
+                background: "transparent",
+                border: "none",
+                color: "var(--text-muted)",
+                cursor: "pointer",
+                padding: 2,
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+
         <div className="settings-tabs" style={{ marginBottom: 0 }}>
           {(["all", "movie", "series"] as const).map((t) => (
             <button
