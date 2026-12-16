@@ -539,6 +539,23 @@ export const App: React.FC = () => {
     let unlistenEv: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
 
+    const syncRtxState = async () => {
+      try {
+        const [persisted, active, reason] = await Promise.all([
+          mpvApi.getProperty("user-data/rtx-vsr-persisted-enabled"),
+          mpvApi.getProperty("user-data/rtx-vsr-active"),
+          mpvApi.getProperty("user-data/rtx-vsr-reason"),
+        ]);
+        if (persisted !== null) setRtxVsrPersisted(persisted === "yes" || persisted === "true");
+        if (active !== null) setRtxVsrActive(active === "yes" || active === "true");
+        if (reason !== null) setRtxVsrReason(reason);
+      } catch {
+        // ignore
+      }
+    };
+
+    syncRtxState();
+
     mpvApi
       .onProperty((name, value) => {
         if (name === "time-pos" && typeof value === "number") {
@@ -596,12 +613,15 @@ export const App: React.FC = () => {
 
     mpvApi
       .onEvent((ev) => {
-        if (ev.event === "playback-restart") {
+        if (ev.event === "start-file" || ev.event === "file-loaded") {
+          syncRtxState();
+        } else if (ev.event === "playback-restart") {
           if (stallTimerRef.current) {
             window.clearTimeout(stallTimerRef.current);
             stallTimerRef.current = undefined;
           }
           setFailoverBanner(null);
+          syncRtxState();
         } else if (ev.event === "end-file" && ev.reason === 4) {
           // reason 4 = MPV_END_FILE_REASON_ERROR -> auto-failover!
           const cur = sessionRef.current;

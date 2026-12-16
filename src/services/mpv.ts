@@ -59,6 +59,11 @@ export const mpvApi = {
     await invoke("mpv_set_property", { name, value });
   },
 
+  async getProperty(name: string): Promise<string | null> {
+    if (!isTauri()) return null;
+    return invoke<string | null>("mpv_get_property", { name });
+  },
+
   async toggleRtxVsr(): Promise<void> {
     if (!isTauri()) return;
     await invoke("mpv_toggle_rtx_vsr");
