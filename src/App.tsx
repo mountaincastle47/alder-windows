@@ -1,0 +1,864 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { NavRail, type NavTab } from "./components/NavRail";
+import { PlayerOverlay } from "./components/PlayerOverlay";
+import { ProfilePicker } from "./components/ProfilePicker";
+import { SourcesModal } from "./components/SourcesModal";
+import { AddonsPage } from "./pages/AddonsPage";
+import { DetailsPage } from "./pages/DetailsPage";
+import { DiscoverPage } from "./pages/DiscoverPage";
+import { HomePage, type CatalogRail } from "./pages/HomePage";
+import { LibraryPage } from "./pages/LibraryPage";
+import { SearchPage } from "./pages/SearchPage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { isTauri } from "./services/http";
+import { fetchAnimeAiringSeason, fetchAnimeScheduleToday } from "./services/metadata";
+import { desktopApi, mpvApi } from "./services/mpv";
+import {
+  getActiveProfileId,
+  loadProfiles,
+  setActiveProfileId,
+  updateProfile,
+} from "./services/profiles";
+import {
+  DEFAULT_CINEMETA_ADDON,
+  fetchAddonManifest,
+  fetchCatalog,
+  fetchMeta,
+  fetchStreams,
+  findNextEpisode,
+  getAddons,
+  getLibrary,
+  saveLibraryItem,
+} from "./services/stremio";
+import {
+  FAILOVER_MAX_TRIES,
+  FAILOVER_STALL_MS,
+  findLowerQualityFallback,
+  rankStreams,
+} from "./services/streamsResolver";
+import {
+  fetchIntroDbSegments,
+  mergeTimelineMarkers,
+  type MkvChapter,
+} from "./services/timelineMarkers";
+import type {
+  MetaPreview,
+  MpvTrack,
+  Profile,
+  ProfileSettings,
+  RankedStream,
+  StremioAddon,
+  TimelineMarker,
+} from "./services/types";
+
+interface PlaybackSession {
+  item: MetaPreview;
+  videoId: string;
+  title: string;
+  subtitle?: string;
+  streams: RankedStream[];
+  currentIdx: number;
+  attempts: number;
+  startSecs: number;
+}
+
+export const App: React.FC = () => {
+  const [profiles, setProfiles] = useState<Profile[]>(() => loadProfiles());
+  const [activeProfile, setActiveProfile] = useState<Profile | null>(() => {
+    const list = loadProfiles();
+    const savedId = getActiveProfileId();
+    return list.find((p) => p.id === savedId) ?? (list.length === 1 && !list[0].pinHash ? list[0] : null);
+  });
+
+  const [tab, setTab] = useState<NavTab>("home");
+  const [selectedItem, setSelectedItem] = useState<MetaPreview | null>(null);
+  const [addons, setAddons] = useState<StremioAddon[]>([DEFAULT_CINEMETA_ADDON]);
+  const [rails, setRails] = useState<CatalogRail[]>([]);
+  const [animeRails, setAnimeRails] = useState<CatalogRail[]>([]);
+  const [libraryItems, setLibraryItems] = useState<MetaPreview[]>([]);
+  const [continueWatching, setContinueWatching] = useState<MetaPreview[]>([]);
+  const [loadingCatalogs, setLoadingCatalogs] = useState(false);
+
+  // Sources Modal
+  const [sourcesModal, setSourcesModal] = useState<{
+    item: MetaPreview;
+    videoId: string;
+    label?: string;
+    streams: RankedStream[];
+    loading: boolean;
+  } | null>(null);
+
+  // Active Player state
+  const [session, setSession] = useState<PlaybackSession | null>(null);
+  const [timePos, setTimePos] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [buffering, setBuffering] = useState(false);
+  const [volume, setVolume] = useState(100);
+  const [muted, setMuted] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [tracks, setTracks] = useState<MpvTrack[]>([]);
+  const [mkvChapters, setMkvChapters] = useState<MkvChapter[]>([]);
+  const [markers, setMarkers] = useState<TimelineMarker[]>([]);
+  const [rtxVsrActive, setRtxVsrActive] = useState(false);
+  const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
+  const [lowerQualityOffer, setLowerQualityOffer] = useState<number | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | undefined>(undefined);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const sessionRef = useRef<PlaybackSession | null>(null);
+  const timePosRef = useRef(0);
+  const durationRef = useRef(0);
+  const stallTimerRef = useRef<number | undefined>(undefined);
+  const bufferCountRef = useRef(0);
+
+  useEffect(() => {
+    sessionRef.current = session;
+    document.body.classList.toggle("playing-video", Boolean(session));
+  }, [session]);
+
+  useEffect(() => {
+    document.body.classList.toggle("oled-mode", Boolean(activeProfile?.settings.oledMode));
+  }, [activeProfile?.settings.oledMode]);
+
+  // Load addons, catalogs, and library when profile activates
+  useEffect(() => {
+    if (!activeProfile) return;
+    let cancelled = false;
+    setLoadingCatalogs(true);
+
+    (async () => {
+      try {
+        let userAddons = await getAddons(activeProfile.authKey);
+        if (userAddons.length === 0) userAddons = [DEFAULT_CINEMETA_ADDON];
+
+        // Family addon sharing: merge shareable stream addons from other profiles
+        const otherSharers = profiles.filter(
+          (p) => p.id !== activeProfile.id && p.shareStreams && p.authKey
+        );
+        for (const sharer of otherSharers) {
+          try {
+            const theirAddons = await getAddons(sharer.authKey);
+            for (const a of theirAddons) {
+              if (!a.flags?.official && !userAddons.some((u) => u.transportUrl === a.transportUrl)) {
+                userAddons.push(a);
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        if (cancelled) return;
+        setAddons(userAddons);
+
+        // Fetch catalog rails (first 6 catalogs)
+        const catTargets = userAddons
+          .flatMap((addon) =>
+            (addon.manifest.catalogs || [])
+              .filter((c) => !c.extra?.some((e) => e.isRequired))
+              .map((c) => ({ addon, c }))
+          )
+          .slice(0, 6);
+
+        const loadedRails = await Promise.all(
+          catTargets.map(async ({ addon, c }) => {
+            try {
+              const items = await fetchCatalog(addon, c.type, c.id);
+              return {
+                title: c.name || `${addon.manifest.name} · ${c.type}`,
+                items: items.slice(0, 24),
+              };
+            } catch {
+              return { title: c.name || addon.manifest.name, items: [] };
+            }
+          })
+        );
+        if (!cancelled) {
+          setRails(loadedRails.filter((r) => r.items.length > 0));
+        }
+
+        // Load Stremio Library & Continue Watching
+        if (activeProfile.authKey) {
+          const libRaw = await getLibrary(activeProfile.authKey);
+          const mapped: MetaPreview[] = libRaw
+            .filter((x) => !x.removed && x._id && x.name)
+            .map((x) => ({
+              id: x._id,
+              type: x.type || "movie",
+              name: x.name,
+              poster: x.poster,
+              background: x.background,
+              releaseInfo: x.year ? String(x.year) : undefined,
+              _progress:
+                x.state?.timeOffset > 30 && x.state?.duration > 0
+                  ? {
+                      timeOffset: x.state.timeOffset,
+                      duration: x.state.duration,
+                      videoId: x.state.video_id,
+                    }
+                  : undefined,
+            }));
+          if (!cancelled) {
+            setLibraryItems(mapped);
+            setContinueWatching(
+              mapped.filter(
+                (m) =>
+                  m._progress &&
+                  m._progress.timeOffset / m._progress.duration < 0.92
+              )
+            );
+          }
+        } else {
+          // Guest profile local persistence
+          try {
+            const rawGuest = localStorage.getItem(`alder_guest_lib_${activeProfile.id}`);
+            const guestItems: MetaPreview[] = rawGuest ? JSON.parse(rawGuest) : [];
+            if (!cancelled) {
+              setLibraryItems(guestItems);
+              setContinueWatching(
+                guestItems.filter(
+                  (m) =>
+                    m._progress &&
+                    m._progress.timeOffset / m._progress.duration < 0.92
+                )
+              );
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        // Anime Schedule (AniList GraphQL primary + Season airing rail)
+        const [sched, season] = await Promise.all([
+          fetchAnimeScheduleToday(),
+          fetchAnimeAiringSeason(),
+        ]);
+        if (!cancelled) {
+          const nextAnimeRails: CatalogRail[] = [];
+          if (sched.length > 0) nextAnimeRails.push({ title: "Airing Today", items: sched });
+          if (season.length > 0) nextAnimeRails.push({ title: "Popular Airing This Season", items: season });
+          setAnimeRails(nextAnimeRails);
+        }
+
+        desktopApi.setDiscordActivity("Browsing Alder", activeProfile.name);
+      } finally {
+        if (!cancelled) setLoadingCatalogs(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProfile?.id]);
+
+  // Apply profile settings to mpv
+  const applySettingsToMpv = useCallback((s: ProfileSettings) => {
+    mpvApi.setAnime4K(s.anime4kPreset);
+    mpvApi.setVisualProfile(s.visualProfile);
+    mpvApi.setAudioPreset(s.audioPreset);
+    mpvApi.setDialogueBoost(s.dialogueBoost, 2);
+    mpvApi.setSvp(s.svpEnabled);
+  }, []);
+
+  const handleUpdateSettings = useCallback(
+    (patch: Partial<ProfileSettings>) => {
+      if (!activeProfile) return;
+      const next: Profile = {
+        ...activeProfile,
+        settings: { ...activeProfile.settings, ...patch },
+      };
+      setActiveProfile(next);
+      updateProfile(next);
+      setProfiles(loadProfiles());
+    },
+    [activeProfile]
+  );
+
+  // Start playing a RankedStream at index
+  const startStreamAt = useCallback(
+    async (sess: PlaybackSession, idx: number, resumeSecs: number, banner?: string) => {
+      const target = sess.streams[idx];
+      if (!target || !target.url) return;
+
+      if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+      setFailoverBanner(banner || null);
+      setLowerQualityOffer(null);
+      bufferCountRef.current = 0;
+
+      const updated: PlaybackSession = {
+        ...sess,
+        currentIdx: idx,
+        startSecs: resumeSecs,
+      };
+      setSession(updated);
+      setTimePos(resumeSecs);
+      setDuration(0);
+
+      // 12-second stall / no-picture failover timer (Alder rule)
+      stallTimerRef.current = window.setTimeout(() => {
+        const cur = sessionRef.current;
+        if (!cur) return;
+        if (cur.attempts + 1 < FAILOVER_MAX_TRIES && cur.currentIdx + 1 < cur.streams.length) {
+          const nextIdx = cur.currentIdx + 1;
+          const nextSess = { ...cur, attempts: cur.attempts + 1 };
+          startStreamAt(
+            nextSess,
+            nextIdx,
+            Math.max(timePosRef.current, cur.startSecs),
+            `Stream timed out — switching to source ${nextIdx + 1}…`
+          );
+        } else {
+          setFailoverBanner("Stream failed to start — click Sources to pick another.");
+        }
+      }, FAILOVER_STALL_MS);
+
+      await mpvApi.load(target.url, resumeSecs, updated.title, target.headers);
+      if (activeProfile) applySettingsToMpv(activeProfile.settings);
+      desktopApi.setDiscordActivity(
+        updated.title,
+        updated.subtitle || `${target.quality} · Alder`
+      );
+    },
+    [activeProfile, applySettingsToMpv]
+  );
+
+  // Press Play, It Plays (Alder)
+  const playItem = useCallback(
+    async (item: MetaPreview, videoId?: string, episodeLabel?: string) => {
+      if (!activeProfile) return;
+      const targetId = videoId || item._progress?.videoId || item.id;
+      const resumeSecs = item._progress?.timeOffset ? Math.floor(item._progress.timeOffset) : 0;
+
+      setFailoverBanner("Finding best source…");
+      const raw = await fetchStreams(addons, item.type, targetId);
+      const ranked = rankStreams(
+        raw,
+        activeProfile.settings.streamPreference,
+        activeProfile.settings.streamingServerUrl,
+        { disableP2P: activeProfile.settings.disableP2P }
+      );
+
+      if (ranked.length === 0) {
+        setFailoverBanner(null);
+        setSourcesModal({ item, videoId: targetId, label: episodeLabel, streams: [], loading: false });
+        return;
+      }
+
+      if (!activeProfile.settings.autoPlayBest) {
+        setFailoverBanner(null);
+        setSourcesModal({ item, videoId: targetId, label: episodeLabel, streams: ranked, loading: false });
+        return;
+      }
+
+      // Fetch IntroDB markers in parallel
+      const parts = targetId.split(":");
+      const season = parts.length >= 3 ? parseInt(parts[1], 10) : undefined;
+      const episode = parts.length >= 3 ? parseInt(parts[2], 10) : undefined;
+      fetchIntroDbSegments(item.id, season, episode).then(({ segments, outroAtMs }) => {
+        setMarkers(mergeTimelineMarkers(mkvChapters, segments, outroAtMs, durationRef.current * 1000));
+      });
+
+      const newSess: PlaybackSession = {
+        item,
+        videoId: targetId,
+        title: item.name,
+        subtitle: episodeLabel,
+        streams: ranked,
+        currentIdx: 0,
+        attempts: 0,
+        startSecs: resumeSecs,
+      };
+      await startStreamAt(newSess, 0, resumeSecs);
+    },
+    [activeProfile, addons, mkvChapters, startStreamAt]
+  );
+
+  const openSources = useCallback(
+    async (item: MetaPreview, videoId?: string, label?: string) => {
+      if (!activeProfile) return;
+      const targetId = videoId || item.id;
+      setSourcesModal({ item, videoId: targetId, label, streams: [], loading: true });
+      const raw = await fetchStreams(addons, item.type, targetId);
+      const ranked = rankStreams(
+        raw,
+        activeProfile.settings.streamPreference,
+        activeProfile.settings.streamingServerUrl,
+        { disableP2P: activeProfile.settings.disableP2P }
+      );
+      setSourcesModal({ item, videoId: targetId, label, streams: ranked, loading: false });
+    },
+    [activeProfile, addons]
+  );
+
+  const stopPlayback = useCallback(async () => {
+    if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+    const cur = sessionRef.current;
+    if (cur && activeProfile?.authKey && durationRef.current > 30) {
+      await saveLibraryItem(activeProfile.authKey, {
+        _id: cur.item.id,
+        name: cur.item.name,
+        type: cur.item.type,
+        poster: cur.item.poster,
+        state: {
+          timeOffset: Math.floor(timePosRef.current),
+          duration: Math.floor(durationRef.current),
+          video_id: cur.videoId,
+          lastWatched: new Date().toISOString(),
+        },
+      }).catch(() => {});
+    }
+    await mpvApi.stop();
+    setSession(null);
+    setFailoverBanner(null);
+    setLowerQualityOffer(null);
+    if (activeProfile) {
+      desktopApi.setDiscordActivity("Browsing Alder", activeProfile.name);
+    }
+  }, [activeProfile]);
+
+  // Subscribe to mpv events & properties
+  useEffect(() => {
+    let unlistenProp: (() => void) | undefined;
+    let unlistenEv: (() => void) | undefined;
+    let unlistenDrop: (() => void) | undefined;
+
+    mpvApi
+      .onProperty((name, value) => {
+        if (name === "time-pos" && typeof value === "number") {
+          timePosRef.current = value;
+          setTimePos(value);
+          if (value > 0.5 && stallTimerRef.current) {
+            window.clearTimeout(stallTimerRef.current);
+            stallTimerRef.current = undefined;
+            setFailoverBanner(null);
+          }
+        } else if (name === "duration" && typeof value === "number") {
+          durationRef.current = value;
+          setDuration(value);
+        } else if (name === "pause") {
+          setPaused(Boolean(value));
+        } else if (name === "paused-for-cache") {
+          const isBuf = Boolean(value);
+          setBuffering(isBuf);
+          if (isBuf && sessionRef.current) {
+            bufferCountRef.current += 1;
+            if (bufferCountRef.current >= 3) {
+              const offer = findLowerQualityFallback(
+                sessionRef.current.streams,
+                sessionRef.current.currentIdx
+              );
+              if (offer !== null) setLowerQualityOffer(offer);
+            }
+          }
+        } else if (name === "volume" && typeof value === "number") {
+          setVolume(value);
+        } else if (name === "mute") {
+          setMuted(Boolean(value));
+        } else if (name === "speed" && typeof value === "number") {
+          setSpeed(value);
+        } else if (name === "track-list" && Array.isArray(value)) {
+          setTracks(value);
+        } else if (name === "chapter-list" && Array.isArray(value)) {
+          setMkvChapters(
+            value.map((c: any) => ({
+              title: c.title || "Chapter",
+              startMs: Math.round((c.time || 0) * 1000),
+            }))
+          );
+        } else if (name === "user-data/rtx-vsr-active") {
+          setRtxVsrActive(Boolean(value));
+        }
+      })
+      .then((fn) => {
+        unlistenProp = fn;
+      });
+
+    mpvApi
+      .onEvent((ev) => {
+        if (ev.event === "playback-restart") {
+          if (stallTimerRef.current) {
+            window.clearTimeout(stallTimerRef.current);
+            stallTimerRef.current = undefined;
+          }
+          setFailoverBanner(null);
+        } else if (ev.event === "end-file" && ev.reason === 4) {
+          // reason 4 = MPV_END_FILE_REASON_ERROR -> auto-failover!
+          const cur = sessionRef.current;
+          if (
+            cur &&
+            cur.attempts + 1 < FAILOVER_MAX_TRIES &&
+            cur.currentIdx + 1 < cur.streams.length
+          ) {
+            const nextIdx = cur.currentIdx + 1;
+            startStreamAt(
+              { ...cur, attempts: cur.attempts + 1 },
+              nextIdx,
+              Math.max(timePosRef.current, cur.startSecs),
+              `Source failed (${ev.error || "error"}) — trying next source…`
+            );
+          } else {
+            setFailoverBanner("Playback failed across 3 sources — choose another in Sources.");
+          }
+        }
+      })
+      .then((fn) => {
+        unlistenEv = fn;
+      });
+
+    if (isTauri()) {
+      listen<string[]>("app:drop-files", (e) => {
+        const files = e.payload || [];
+        for (const f of files) {
+          const lower = f.toLowerCase();
+          if (/\.(srt|ass|ssa|vtt|sub)$/.test(lower)) {
+            mpvApi.command(["sub-add", f]);
+          } else if (/\.(mp4|mkv|avi|mov|webm|m4v|ts|mp3|flac)$/.test(lower)) {
+            const name = f.split(/[\\/]/).pop() || "Local File";
+            setSession({
+              item: { id: f, type: "movie", name },
+              videoId: f,
+              title: name,
+              streams: [],
+              currentIdx: 0,
+              attempts: 0,
+              startSecs: 0,
+            });
+            mpvApi.load(f, 0, name);
+          }
+        }
+      }).then((fn) => {
+        unlistenDrop = fn;
+      });
+    }
+
+    return () => {
+      unlistenProp?.();
+      unlistenEv?.();
+      unlistenDrop?.();
+    };
+  }, [startStreamAt]);
+
+  const handleOpenLocalFilePrompt = async () => {
+    const picked = await desktopApi.pickMediaFile();
+    const path = picked || window.prompt("Enter local video path, magnet:, or stream URL:");
+    if (!path?.trim()) return;
+    const trimmed = path.trim();
+    const title = trimmed.split(/[\\/]/).pop() || "Stream";
+    setSession({
+      item: { id: trimmed, type: "movie", name: title },
+      videoId: trimmed,
+      title,
+      streams: [],
+      currentIdx: 0,
+      attempts: 0,
+      startSecs: 0,
+    });
+    await mpvApi.load(trimmed, 0, title);
+  };
+
+  // Handle CLI launch arguments (local video file or stremio:// addon link)
+  useEffect(() => {
+    if (!activeProfile) return;
+    desktopApi.getLaunchArgs().then(async (args) => {
+      const arg = args.find((a) => a.trim().length > 0);
+      if (!arg) return;
+      if (/^stremio:\/\//i.test(arg)) {
+        try {
+          const addon = await fetchAddonManifest(arg.replace(/^stremio:\/\//i, "https://"));
+          setAddons((prev) => [...prev.filter((x) => x.transportUrl !== addon.transportUrl), addon]);
+          showToast(`Installed addon: ${addon.manifest.name}`);
+        } catch {
+          showToast("Could not install addon from stremio:// link");
+        }
+      } else if (/\.(mp4|mkv|avi|mov|webm|m4v|ts|mp3|flac)$/i.test(arg)) {
+        const title = arg.split(/[\\/]/).pop() || "Local File";
+        setSession({
+          item: { id: arg, type: "movie", name: title },
+          videoId: arg,
+          title,
+          streams: [],
+          currentIdx: 0,
+          attempts: 0,
+          startSecs: 0,
+        });
+        await mpvApi.load(arg, 0, title);
+      }
+    });
+  }, [activeProfile?.id]);
+
+  if (!activeProfile) {
+    return (
+      <ProfilePicker
+        profiles={profiles}
+        onSelect={(p) => {
+          setActiveProfileId(p.id);
+          setActiveProfile(p);
+        }}
+        onProfilesChanged={() => setProfiles(loadProfiles())}
+      />
+    );
+  }
+
+  return (
+    <>
+      {!session && (
+        <div className="app-shell">
+          <NavRail
+            activeTab={tab}
+            onSelectTab={(t) => {
+              setSelectedItem(null);
+              setTab(t);
+            }}
+            profile={activeProfile}
+            onSwitchProfile={() => {
+              setActiveProfileId(null);
+              setActiveProfile(null);
+            }}
+            onOpenLocalFile={handleOpenLocalFilePrompt}
+            autoHide={activeProfile.settings.autoHideNav}
+          />
+
+          <main className="main-content">
+            {selectedItem ? (
+              <DetailsPage
+                preview={selectedItem}
+                addons={addons}
+                settings={activeProfile.settings}
+                inLibrary={libraryItems.some((l) => l.id === selectedItem.id)}
+                onToggleLibrary={async (item) => {
+                  const exists = libraryItems.some((l) => l.id === item.id);
+                  const nextLib = exists
+                    ? libraryItems.filter((x) => x.id !== item.id)
+                    : [item, ...libraryItems];
+                  setLibraryItems(nextLib);
+                  if (activeProfile.authKey) {
+                    await saveLibraryItem(activeProfile.authKey, {
+                      _id: item.id,
+                      name: item.name,
+                      type: item.type,
+                      poster: item.poster,
+                      removed: exists,
+                    });
+                  } else {
+                    localStorage.setItem(
+                      `alder_guest_lib_${activeProfile.id}`,
+                      JSON.stringify(nextLib)
+                    );
+                  }
+                  showToast(exists ? "Removed from My Alder" : "Added to My Alder");
+                }}
+                onPlay={playItem}
+                onShowSources={openSources}
+                onBack={() => setSelectedItem(null)}
+              />
+            ) : tab === "home" ? (
+              <HomePage
+                hero={
+                  activeProfile.settings.heroSource === "off"
+                    ? null
+                    : continueWatching[0] || rails[0]?.items[0] || null
+                }
+                heroItems={
+                  activeProfile.settings.heroSource === "off"
+                    ? []
+                    : activeProfile.settings.heroSource === "anime_schedule"
+                    ? (animeRails[0]?.items || []).slice(0, 6)
+                    : (rails[0]?.items || []).slice(0, 6)
+                }
+                hideHero={activeProfile.settings.heroSource === "off"}
+                hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                continueWatching={continueWatching}
+                rails={rails}
+                loading={loadingCatalogs}
+                onOpenDetails={setSelectedItem}
+                onPlayNow={(it) => playItem(it)}
+                onShowSources={(it) => openSources(it)}
+              />
+            ) : tab === "discover" ? (
+              <DiscoverPage
+                addons={addons}
+                hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                onOpenDetails={setSelectedItem}
+                onPlayNow={(it) => playItem(it)}
+              />
+            ) : tab === "anime" ? (
+              <HomePage
+                heading="Anime Daily Schedule"
+                hero={
+                  activeProfile.settings.heroSource === "off"
+                    ? null
+                    : animeRails[0]?.items[0] || null
+                }
+                heroItems={
+                  activeProfile.settings.heroSource === "off"
+                    ? []
+                    : (animeRails[0]?.items || []).slice(0, 6)
+                }
+                hideHero={activeProfile.settings.heroSource === "off"}
+                hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                continueWatching={[]}
+                rails={animeRails}
+                loading={loadingCatalogs}
+                onOpenDetails={async (it) => {
+                  if (it.id.startsWith("anilist:") || it.id.startsWith("mal:")) {
+                    try {
+                      const matches = await fetchCatalog(DEFAULT_CINEMETA_ADDON, "series", "top", {
+                        search: it.name,
+                      });
+                      if (matches[0]) {
+                        setSelectedItem({
+                          ...matches[0],
+                          poster: matches[0].poster || it.poster,
+                          background: matches[0].background || it.background,
+                          description: matches[0].description || it.description,
+                        });
+                        return;
+                      }
+                    } catch {
+                      // fallback to opening item as-is
+                    }
+                  }
+                  setSelectedItem(it);
+                }}
+                onPlayNow={(it) => playItem(it)}
+                onShowSources={(it) => openSources(it)}
+              />
+            ) : tab === "library" ? (
+              <LibraryPage
+                items={libraryItems}
+                hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                onOpenDetails={setSelectedItem}
+                onPlayNow={(it) => playItem(it)}
+              />
+            ) : tab === "search" ? (
+              <SearchPage
+                profileId={activeProfile.id}
+                addons={addons}
+                hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                onOpenDetails={setSelectedItem}
+                onPlayNow={(it) => playItem(it)}
+              />
+            ) : tab === "addons" ? (
+              <AddonsPage
+                profile={activeProfile}
+                addons={addons}
+                onAddonsUpdated={setAddons}
+              />
+            ) : (
+              <SettingsPage
+                profile={activeProfile}
+                rtxVsrActive={rtxVsrActive}
+                onUpdateSettings={handleUpdateSettings}
+                onUpdateProfile={(next) => {
+                  setActiveProfile(next);
+                  updateProfile(next);
+                  setProfiles(loadProfiles());
+                }}
+                onProfileDeleted={() => {
+                  setProfiles(loadProfiles());
+                  setActiveProfile(null);
+                }}
+              />
+            )}
+          </main>
+        </div>
+      )}
+
+      {sourcesModal && (
+        <SourcesModal
+          title={sourcesModal.label ? `${sourcesModal.item.name} · ${sourcesModal.label}` : sourcesModal.item.name}
+          streams={sourcesModal.streams}
+          loading={sourcesModal.loading}
+          onPick={(idx) => {
+            const modal = sourcesModal;
+            setSourcesModal(null);
+            const resumeSecs = modal.item._progress?.timeOffset
+              ? Math.floor(modal.item._progress.timeOffset)
+              : 0;
+            const sess: PlaybackSession = {
+              item: modal.item,
+              videoId: modal.videoId,
+              title: modal.item.name,
+              subtitle: modal.label,
+              streams: modal.streams,
+              currentIdx: idx,
+              attempts: 0,
+              startSecs: resumeSecs,
+            };
+            startStreamAt(sess, idx, resumeSecs);
+          }}
+          onClose={() => setSourcesModal(null)}
+        />
+      )}
+
+      {session && (
+        <PlayerOverlay
+          title={session.title}
+          subtitle={session.subtitle}
+          timePos={timePos}
+          duration={duration}
+          paused={paused}
+          buffering={buffering}
+          volume={volume}
+          muted={muted}
+          speed={speed}
+          tracks={tracks}
+          markers={markers}
+          rtxVsrActive={rtxVsrActive}
+          settings={activeProfile.settings}
+          streams={session.streams}
+          currentStreamIdx={session.currentIdx}
+          failoverBanner={failoverBanner}
+          lowerQualityOffer={lowerQualityOffer}
+          onSwitchStream={(idx) => {
+            startStreamAt(session, idx, Math.floor(timePosRef.current));
+          }}
+          onUpdateSettings={handleUpdateSettings}
+          onBack={stopPlayback}
+          onNextEpisode={
+            session.item.type === "series"
+              ? async () => {
+                  const meta = await fetchMeta(addons, session.item.type, session.item.id);
+                  if (!meta?.videos) return;
+                  const nextEp = findNextEpisode(meta.videos, session.videoId);
+                  if (!nextEp) {
+                    showToast("No next episode available");
+                    return;
+                  }
+                  const label = `S${nextEp.season ?? 1}E${nextEp.episode ?? nextEp.number ?? 1} · ${nextEp.title || nextEp.name || ""}`;
+                  await playItem({ ...session.item, _progress: undefined }, nextEp.id, label);
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {toast && (
+        <div
+          style={{
+            position: "fixed",
+            left: 28,
+            bottom: 24,
+            zIndex: 200,
+            background: "rgba(18, 20, 26, 0.94)",
+            border: "1px solid var(--border-strong)",
+            padding: "10px 18px",
+            borderRadius: 12,
+            fontSize: 13.5,
+            boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
+          }}
+        >
+          {toast}
+        </div>
+      )}
+    </>
+  );
+};

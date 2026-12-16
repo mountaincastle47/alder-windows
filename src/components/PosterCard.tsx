@@ -1,0 +1,94 @@
+import React, { useState } from "react";
+import { Play, Star } from "lucide-react";
+import type { MetaPreview } from "../services/types";
+
+interface Props {
+  item: MetaPreview;
+  hideRatings?: boolean;
+  onOpen: (item: MetaPreview) => void;
+  onPlay: (item: MetaPreview) => void;
+}
+
+export const PosterCard: React.FC<Props> = ({ item, hideRatings, onOpen, onPlay }) => {
+  const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
+  const progressPct =
+    item._progress && item._progress.duration > 0
+      ? Math.min(100, Math.round((item._progress.timeOffset / item._progress.duration) * 100))
+      : 0;
+
+  return (
+    <div
+      className="poster-card"
+      onClick={() => onOpen(item)}
+      onMouseEnter={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const x = rect.right + 320 > window.innerWidth ? rect.left - 322 : rect.right + 12;
+        const y = Math.min(window.innerHeight - 230, Math.max(16, rect.top));
+        setHoverPos({ x, y });
+      }}
+      onMouseLeave={() => setHoverPos(null)}
+    >
+      <div className="poster-img-wrap">
+        {item.poster ? (
+          <img src={item.poster} alt={item.name} loading="lazy" />
+        ) : (
+          <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>{item.name}</div>
+        )}
+        <button
+          className="poster-play-badge"
+          title="Press Play"
+          onClick={(e) => {
+            e.stopPropagation();
+            onPlay(item);
+          }}
+        >
+          <Play size={16} fill="currentColor" />
+        </button>
+        {progressPct > 0 && (
+          <div className="poster-progress">
+            <div className="poster-progress-bar" style={{ width: `${progressPct}%` }} />
+          </div>
+        )}
+      </div>
+      <div className="poster-title">{item.name}</div>
+      <div className="poster-sub">
+        {item.releaseInfo || item.year || item.type}
+        {!hideRatings && item.imdbRating ? ` · ★ ${item.imdbRating}` : ""}
+      </div>
+
+      {hoverPos && (item.description || (!hideRatings && item.imdbRating)) && (
+        <div className="kai-hover-popup" style={{ left: hoverPos.x, top: hoverPos.y }}>
+          <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 4 }}>{item.name}</div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>
+            {item.releaseInfo && <span>{item.releaseInfo}</span>}
+            {!hideRatings && item.imdbRating && (
+              <span className="rating-pill">
+                <Star size={11} fill="#fbbf24" color="#fbbf24" /> {item.imdbRating}
+              </span>
+            )}
+            {item.genres?.slice(0, 2).map((g) => (
+              <span key={g} className="badge-chip">
+                {g}
+              </span>
+            ))}
+          </div>
+          {item.description && (
+            <div
+              style={{
+                fontSize: 12.5,
+                lineHeight: 1.45,
+                color: "rgba(243,244,247,0.78)",
+                display: "-webkit-box",
+                WebkitLineClamp: 4,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+              }}
+            >
+              {item.description}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

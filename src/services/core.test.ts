@@ -1,0 +1,151 @@
+import { describe, expect, it } from "vitest";
+import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
+import { findActiveSkippableMarker, mergeTimelineMarkers } from "./timelineMarkers";
+import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
+import { findNextEpisode } from "./stremio";
+
+describe("StreamsResolver", () => {
+  it("ranks direct/debrid 4K HDR above P2P for best_picture", () => {
+    const ranked = rankStreams(
+      [
+        {
+          addonName: "Torrentio",
+          stream: {
+            name: "Torrentio 4K",
+            title: "Movie.2024.2160p.WEB-DL.DV.Atmos.15.2 GB",
+            infoHash: "abcdef123456",
+            fileIdx: 0,
+          },
+        },
+        {
+          addonName: "Torrentio RD",
+          stream: {
+            name: "[RD+] Torrentio 4K",
+            title: "Movie.2024.2160p.REMUX.HDR10.TrueHD.Atmos.48.5 GB",
+            url: "https://debrid.example/movie.mkv",
+          },
+        },
+        {
+          addonName: "Torrentio RD",
+          stream: {
+            name: "[RD+] Torrentio 1080p",
+            title: "Movie.2024.1080p.WEB-DL.H264.3.2 GB",
+            url: "https://debrid.example/movie1080.mkv",
+          },
+        },
+      ],
+      "best_picture"
+    );
+
+    expect(ranked).toHaveLength(3);
+    expect(ranked[0].isBestMatch).toBe(true);
+    expect(ranked[0].quality).toBe("4K");
+    expect(ranked[0].isP2P).toBe(false);
+    expect(ranked[2].isP2P).toBe(true);
+    expect(findLowerQualityFallback(ranked, 0)).toBe(1);
+  });
+
+  it("prefers compact files for fast_start", () => {
+    const ranked = rankStreams(
+      [
+        {
+          addonName: "Addon",
+          stream: {
+            title: "Show.2160p.REMUX.62 GB",
+            url: "https://cdn.example/big.mkv",
+          },
+        },
+        {
+          addonName: "Addon",
+          stream: {
+            title: "Show.1080p.WEB.HEVC.2.1 GB",
+            url: "https://cdn.example/small.mkv",
+          },
+        },
+      ],
+      "fast_start"
+    );
+    expect(ranked[0].quality).toBe("1080p");
+    expect(ranked[0].sizeGb).toBe(2.1);
+  });
+
+  it("filters out all P2P streams when disableP2P is true", () => {
+    const ranked = rankStreams(
+      [
+        {
+          addonName: "Torrentio",
+          stream: { title: "Movie.1080p", infoHash: "abcdef", fileIdx: 0 },
+        },
+        {
+          addonName: "Torrentio RD",
+          stream: { title: "Movie.1080p.RD", url: "https://debrid.example/m.mkv" },
+        },
+      ],
+      "balanced",
+      "http://127.0.0.1:11470",
+      { disableP2P: true }
+    );
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0].isP2P).toBe(false);
+  });
+});
+
+describe("TimelineMarkers", () => {
+  it("merges IntroDB segments with MKV chapters and gives IntroDB precedence", () => {
+    const markers = mergeTimelineMarkers(
+      [
+        { title: "OP", startMs: 12_000 },
+        { title: "Part B", startMs: 600_000 },
+      ],
+      [{ label: "Intro", startMs: 10_000, endMs: 100_000 }],
+      1_320_000,
+      1_400_000
+    );
+
+    expect(markers[0].title).toBe("Intro");
+    expect(markers.some((m) => m.title === "OP")).toBe(false);
+    expect(markers.some((m) => m.title === "Episode" && m.timeMs === 100_000)).toBe(true);
+    expect(markers.some((m) => m.type === "credits")).toBe(true);
+
+    const active = findActiveSkippableMarker(markers, 45_000);
+    expect(active?.type).toBe("intro");
+    expect(active?.endMs).toBe(100_000);
+  });
+});
+
+describe("Metadata Parsers", () => {
+  it("parses Letterboxd and MDBList ratings accurately", () => {
+    const sample = {
+      ratings: [
+        { source: "imdb", value: 8.4, score: 84 },
+        { source: "letterboxd", value: 4.1, score: 82 },
+        { source: "tomatoes", score: 94 },
+      ],
+    };
+    expect(parseLetterboxdFromMdblist(sample)).toBe("4.1");
+    const all = parseMdblistRatings(sample);
+    expect(all.imdb).toBe("8.4");
+    expect(all.letterboxd).toBe("4.1");
+    expect(all.rt).toBe("94%");
+
+    expect(filterShownRatings("imdb", "8.4", all)).toEqual([{ label: "IMDb", value: "8.4" }]);
+    expect(filterShownRatings("off", "8.4", all)).toEqual([]);
+    expect(filterShownRatings("letterboxd", "8.4", { imdb: "8.4" })).toEqual([{ label: "IMDb", value: "8.4" }]);
+    expect(filterShownRatings("both", "8.4", all)).toHaveLength(2);
+    expect(filterShownRatings("all", "8.4", all)).toHaveLength(3);
+  });
+});
+
+describe("Episode Progression", () => {
+  it("finds next regular episode across seasons", () => {
+    const eps = [
+      { id: "tt1:0:1", season: 0, episode: 1 },
+      { id: "tt1:1:1", season: 1, episode: 1 },
+      { id: "tt1:1:2", season: 1, episode: 2 },
+      { id: "tt1:2:1", season: 2, episode: 1 },
+    ];
+    expect(findNextEpisode(eps, "tt1:1:1")?.id).toBe("tt1:1:2");
+    expect(findNextEpisode(eps, "tt1:1:2")?.id).toBe("tt1:2:1");
+    expect(findNextEpisode(eps, "tt1:2:1")).toBeNull();
+  });
+});

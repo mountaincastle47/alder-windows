@@ -1,0 +1,39 @@
+[package]
+name = "alder-windows"
+version = "1.0.0"
+description = "Alder for Windows — Stremio for the living room & desktop with RTX VSR, Anime4K, and Stremio-Kai automation"
+authors = ["alder-windows"]
+edition = "2021"
+
+[lib]
+name = "alder_windows_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.0.5", features = [] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+tauri = { version = "2.2.5", features = ["tray-icon"] }
+tauri-plugin-shell = "2.2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.43", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+libloading = "0.8"
+discord-rich-presence = "0.2"
+dirs = "5.0"
+rfd = "0.15"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_WindowsAndMessaging",
+]

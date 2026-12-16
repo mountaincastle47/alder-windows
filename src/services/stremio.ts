@@ -1,0 +1,258 @@
+import { fetchJson } from "./http";
+import type { MetaDetail, MetaPreview, RawStream, StremioAddon, VideoEpisode } from "./types";
+
+const STREMIO_API = "https://api.strem.io/api/";
+const STREMIO_LINK = "https://link.stremio.com/api/v2/";
+
+export interface LinkCode {
+  code: string;
+  link: string;
+}
+
+export async function createLink(): Promise<LinkCode> {
+  const json = await fetchJson<any>(`${STREMIO_LINK}create?type=Create`);
+  if (json.error) throw new Error(json.error.message || "Failed to create link");
+  return {
+    code: json.result.code,
+    link: json.result.link,
+  };
+}
+
+export async function readLink(code: string): Promise<string | null> {
+  const json = await fetchJson<any>(
+    `${STREMIO_LINK}read?type=Read&code=${encodeURIComponent(code)}`
+  );
+  if (json.error) {
+    if (json.error.code === 101) return null; // Waiting for user approval
+    throw new Error(json.error.message || "Link read failed");
+  }
+  return json.result?.authKey ?? null;
+}
+
+export async function loginWithPassword(
+  email: string,
+  password: string
+): Promise<{ authKey: string; email: string }> {
+  const json = await fetchJson<any>(`${STREMIO_API}login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "Login",
+      email,
+      password,
+      facebook: false,
+    }),
+  });
+  if (json.error) throw new Error(json.error.message || "Login failed");
+  return {
+    authKey: json.result.authKey,
+    email: json.result.user?.email || email,
+  };
+}
+
+export async function getAddons(authKey: string): Promise<StremioAddon[]> {
+  if (!authKey) {
+    return [DEFAULT_CINEMETA_ADDON];
+  }
+  const json = await fetchJson<any>(`${STREMIO_API}addonCollectionGet`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "AddonCollectionGet",
+      authKey,
+      update: true,
+    }),
+  });
+  if (json.error) throw new Error(json.error.message || "Failed to fetch addons");
+  return (json.result?.addons ?? []) as StremioAddon[];
+}
+
+export async function setAddons(
+  authKey: string,
+  addons: StremioAddon[]
+): Promise<void> {
+  if (!authKey) return;
+  const json = await fetchJson<any>(`${STREMIO_API}addonCollectionSet`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "AddonCollectionSet",
+      authKey,
+      addons,
+    }),
+  });
+  if (json.error) throw new Error(json.error.message || "Failed to save addons");
+}
+
+export async function fetchAddonManifest(transportUrl: string): Promise<StremioAddon> {
+  const manifestUrl = transportUrl.endsWith("/manifest.json")
+    ? transportUrl
+    : `${transportUrl.replace(/\/+$/, "")}/manifest.json`;
+  const manifest = await fetchJson<any>(manifestUrl, { timeoutMs: 8000 });
+  return {
+    transportUrl: manifestUrl,
+    manifest,
+  };
+}
+
+export async function getLibrary(authKey: string): Promise<any[]> {
+  if (!authKey) return [];
+  const json = await fetchJson<any>(`${STREMIO_API}datastoreGet`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "DatastoreGet",
+      authKey,
+      collection: "libraryItem",
+      all: true,
+    }),
+  });
+  if (json.error) throw new Error(json.error.message || "Failed to load library");
+  return Array.isArray(json.result) ? json.result : [];
+}
+
+export async function saveLibraryItem(
+  authKey: string,
+  item: Record<string, any>
+): Promise<void> {
+  if (!authKey) return;
+  await fetchJson<any>(`${STREMIO_API}datastorePut`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "DatastorePut",
+      authKey,
+      collection: "libraryItem",
+      changes: [item],
+    }),
+  });
+}
+
+function addonBase(transportUrl: string): string {
+  return transportUrl.replace(/\/manifest\.json$/i, "").replace(/\/+$/, "");
+}
+
+export function addonSupportsResource(
+  addon: StremioAddon,
+  resourceName: string,
+  type?: string,
+  id?: string
+): boolean {
+  const resources = addon.manifest.resources ?? [];
+  for (const r of resources) {
+    if (typeof r === "string") {
+      if (r === resourceName) {
+        if (!type || !addon.manifest.types || addon.manifest.types.includes(type)) {
+          return true;
+        }
+      }
+    } else if (r.name === resourceName) {
+      const typeOk = !type || !r.types || r.types.includes(type);
+      const prefixOk =
+        !id ||
+        !r.idPrefixes ||
+        r.idPrefixes.length === 0 ||
+        r.idPrefixes.some((p) => id.startsWith(p));
+      if (typeOk && prefixOk) return true;
+    }
+  }
+  return false;
+}
+
+export async function fetchCatalog(
+  addon: StremioAddon,
+  type: string,
+  id: string,
+  extra?: Record<string, string>
+): Promise<MetaPreview[]> {
+  const base = addonBase(addon.transportUrl);
+  let extraStr = "";
+  if (extra && Object.keys(extra).length > 0) {
+    const parts = Object.entries(extra).map(
+      ([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`
+    );
+    extraStr = `/${parts.join("&")}`;
+  }
+  const url = `${base}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(id)}${extraStr}.json`;
+  const json = await fetchJson<{ metas?: MetaPreview[] }>(url, { timeoutMs: 8000 });
+  return json.metas ?? [];
+}
+
+export async function fetchMeta(
+  addons: StremioAddon[],
+  type: string,
+  id: string
+): Promise<MetaDetail | null> {
+  const candidates = addons.filter((a) => addonSupportsResource(a, "meta", type, id));
+  const list = candidates.length > 0 ? candidates : [DEFAULT_CINEMETA_ADDON];
+  for (const addon of list) {
+    try {
+      const url = `${addonBase(addon.transportUrl)}/meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
+      const json = await fetchJson<{ meta?: MetaDetail }>(url, { timeoutMs: 7000 });
+      if (json.meta && json.meta.name) {
+        return json.meta;
+      }
+    } catch {
+      // try next meta addon
+    }
+  }
+  return null;
+}
+
+export async function fetchStreams(
+  addons: StremioAddon[],
+  type: string,
+  id: string
+): Promise<Array<{ addonName: string; stream: RawStream }>> {
+  const streamAddons = addons.filter((a) => addonSupportsResource(a, "stream", type, id));
+  const results = await Promise.allSettled(
+    streamAddons.map(async (addon) => {
+      const url = `${addonBase(addon.transportUrl)}/stream/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
+      const json = await fetchJson<{ streams?: RawStream[] }>(url, { timeoutMs: 12000 });
+      return (json.streams ?? []).map((stream) => ({
+        addonName: addon.manifest.name,
+        stream,
+      }));
+    })
+  );
+  const out: Array<{ addonName: string; stream: RawStream }> = [];
+  for (const r of results) {
+    if (r.status === "fulfilled") out.push(...r.value);
+  }
+  return out;
+}
+
+export function findNextEpisode(
+  videos: VideoEpisode[],
+  currentVideoId: string
+): VideoEpisode | null {
+  const sorted = [...videos]
+    .filter((v) => (v.season ?? 1) >= 1)
+    .sort((a, b) => {
+      const sa = a.season ?? 1;
+      const sb = b.season ?? 1;
+      if (sa !== sb) return sa - sb;
+      return (a.episode ?? a.number ?? 0) - (b.episode ?? b.number ?? 0);
+    });
+  const idx = sorted.findIndex((v) => v.id === currentVideoId);
+  if (idx < 0 || idx + 1 >= sorted.length) return null;
+  return sorted[idx + 1];
+}
+
+export const DEFAULT_CINEMETA_ADDON: StremioAddon = {
+  transportUrl: "https://v3-cinemeta.strem.io/manifest.json",
+  manifest: {
+    id: "com.linvo.cinemeta",
+    name: "Cinemeta",
+    version: "3.0.13",
+    resources: ["catalog", "meta"],
+    types: ["movie", "series"],
+    catalogs: [
+      { type: "movie", id: "top", name: "Popular Movies" },
+      { type: "series", id: "top", name: "Popular Series" },
+      { type: "movie", id: "year", name: "New Movies" },
+      { type: "series", id: "year", name: "New Series" },
+    ],
+  },
+  flags: { official: true, protected: true },
+};

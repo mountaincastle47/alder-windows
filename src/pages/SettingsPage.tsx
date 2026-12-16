@@ -1,0 +1,671 @@
+import React, { useEffect, useState } from "react";
+import { FolderOpen, Trash2 } from "lucide-react";
+import { verifyMdblistApiKey, verifyTmdbApiKey } from "../services/metadata";
+import { desktopApi, mpvApi, type DesktopBehaviorSettings, type MpvStatus } from "../services/mpv";
+import { deleteProfile } from "../services/profiles";
+import type {
+  Anime4KPreset,
+  AudioPreset,
+  Profile,
+  ProfileSettings,
+  RatingsDisplay,
+  StreamPreference,
+  VisualProfile,
+} from "../services/types";
+
+interface Props {
+  profile: Profile;
+  rtxVsrActive: boolean;
+  onUpdateSettings: (patch: Partial<ProfileSettings>) => void;
+  onUpdateProfile: (next: Profile) => void;
+  onProfileDeleted: () => void;
+}
+
+export const SettingsPage: React.FC<Props> = ({
+  profile,
+  rtxVsrActive,
+  onUpdateSettings,
+  onUpdateProfile,
+  onProfileDeleted,
+}) => {
+  const [tab, setTab] = useState<"playback" | "video" | "appearance" | "desktop">("playback");
+  const [desktop, setDesktop] = useState<DesktopBehaviorSettings>({
+    closeOnExit: true,
+    useDarkTheme: true,
+    pauseOnMinimize: false,
+    pauseOnLostFocus: false,
+    autoFullscreen: false,
+    discordRpc: true,
+  });
+  const [mpvStat, setMpvStat] = useState<MpvStatus | null>(null);
+  const [serverOk, setServerOk] = useState<boolean | null>(null);
+
+  const [tmdbDraft, setTmdbDraft] = useState(profile.settings.tmdbApiKey);
+  const [mdblistDraft, setMdblistDraft] = useState(profile.settings.mdblistApiKey);
+  const [tmdbMsg, setTmdbMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [mdblistMsg, setMdblistMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [verifyingTmdb, setVerifyingTmdb] = useState(false);
+  const [verifyingMdblist, setVerifyingMdblist] = useState(false);
+
+  const [nameDraft, setNameDraft] = useState(profile.name);
+  const [nameSaved, setNameSaved] = useState(false);
+
+  useEffect(() => {
+    setTmdbDraft(profile.settings.tmdbApiKey);
+    setMdblistDraft(profile.settings.mdblistApiKey);
+    setNameDraft(profile.name);
+  }, [profile.id, profile.name, profile.settings.tmdbApiKey, profile.settings.mdblistApiKey]);
+
+  useEffect(() => {
+    desktopApi.getDesktopSettings().then(setDesktop);
+    mpvApi.status().then(setMpvStat);
+    desktopApi
+      .checkStreamingServer(profile.settings.streamingServerUrl)
+      .then((r) => setServerOk(r.running));
+  }, [profile.settings.streamingServerUrl]);
+
+  const updateDesktop = (patch: Partial<DesktopBehaviorSettings>) => {
+    const next = { ...desktop, ...patch };
+    setDesktop(next);
+    desktopApi.saveDesktopSettings(next);
+    if ("discordRpc" in patch) {
+      desktopApi.setDiscordEnabled(next.discordRpc);
+    }
+  };
+
+  const s = profile.settings;
+
+  return (
+    <div className="page-pad">
+      <h1 className="page-heading">Settings</h1>
+
+      <div className="settings-tabs">
+        <button className={`tab-btn ${tab === "playback" ? "active" : ""}`} onClick={() => setTab("playback")}>
+          Playback &amp; Streams
+        </button>
+        <button className={`tab-btn ${tab === "video" ? "active" : ""}`} onClick={() => setTab("video")}>
+          Video &amp; RTX VSR
+        </button>
+        <button className={`tab-btn ${tab === "appearance" ? "active" : ""}`} onClick={() => setTab("appearance")}>
+          Appearance &amp; Metadata
+        </button>
+        <button className={`tab-btn ${tab === "desktop" ? "active" : ""}`} onClick={() => setTab("desktop")}>
+          Desktop &amp; System
+        </button>
+      </div>
+
+      {tab === "playback" && (
+        <div className="settings-section">
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Stream Preference</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Alder ranks sources using plain words (no release jargon needed)
+              </div>
+            </div>
+            <select
+              className="select-field"
+              value={s.streamPreference}
+              onChange={(e) => onUpdateSettings({ streamPreference: e.target.value as StreamPreference })}
+            >
+              <option value="best_picture">Best picture</option>
+              <option value="balanced">Balanced</option>
+              <option value="fast_start">Fast start</option>
+            </select>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Press Play, It Plays (Auto-Play &amp; Failover)</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Starts best match immediately and fails over to the next stream at the same second if one stalls
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.autoPlayBest}
+              onChange={(e) => onUpdateSettings({ autoPlayBest: e.target.checked })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Disable P2P / Torrent Streaming</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Only show and play direct HTTP / Debrid streams (never connects to torrent peers)
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.disableP2P}
+              onChange={(e) => onUpdateSettings({ disableP2P: e.target.checked })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Dialogue Boost</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Lifts center speech (+4.5 dB) and tames explosions (-6 dB LFE)
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.dialogueBoost}
+              onChange={(e) => {
+                onUpdateSettings({ dialogueBoost: e.target.checked });
+                mpvApi.setDialogueBoost(e.target.checked, 2);
+              }}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Hi-Fi Audio Preset</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Context-aware audio tuning from Stremio-Kai
+              </div>
+            </div>
+            <select
+              className="select-field"
+              value={s.audioPreset}
+              onChange={(e) => {
+                const v = e.target.value as AudioPreset;
+                onUpdateSettings({ audioPreset: v });
+                mpvApi.setAudioPreset(v);
+              }}
+            >
+              <option value="default">Standard</option>
+              <option value="cinema">Cinema</option>
+              <option value="night">Night Mode</option>
+            </select>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Smart Track Selector — Audio Languages</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Comma-separated ISO-639 codes written to smart_track_selector.conf
+              </div>
+            </div>
+            <input
+              className="input-field"
+              value={s.audioLangs}
+              onChange={(e) => {
+                onUpdateSettings({ audioLangs: e.target.value });
+                desktopApi.writeSmartTrackPrefs(e.target.value, s.subLangs, s.rejectSubWords);
+              }}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Smart Track Selector — Subtitle Languages</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Preferred subtitle languages
+              </div>
+            </div>
+            <input
+              className="input-field"
+              value={s.subLangs}
+              onChange={(e) => {
+                onUpdateSettings({ subLangs: e.target.value });
+                desktopApi.writeSmartTrackPrefs(s.audioLangs, e.target.value, s.rejectSubWords);
+              }}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Rejected Subtitle Keywords</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Skip unwanted subtitle tracks matching these words
+              </div>
+            </div>
+            <input
+              className="input-field"
+              value={s.rejectSubWords}
+              onChange={(e) => {
+                onUpdateSettings({ rejectSubWords: e.target.value });
+                desktopApi.writeSmartTrackPrefs(s.audioLangs, s.subLangs, e.target.value);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {tab === "video" && (
+        <div className="settings-section">
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>NVIDIA RTX Video Super Resolution (VSR)</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Native D3D11 scaling-mode=nvidia with Dolby Vision guard &amp; self-healing recovery (Shift+R)
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.rtxVsrEnabled}
+              onChange={(e) => {
+                const next = e.target.checked;
+                onUpdateSettings({ rtxVsrEnabled: next });
+                desktopApi.setRtxVsrPersisted(next);
+                if (next !== rtxVsrActive) {
+                  mpvApi.toggleRtxVsr();
+                }
+              }}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Anime4K Real-Time Upscaling</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                GLSL CNN upscaling shaders for animated content
+              </div>
+            </div>
+            <select
+              className="select-field"
+              value={s.anime4kPreset}
+              onChange={(e) => {
+                const v = e.target.value as Anime4KPreset;
+                onUpdateSettings({ anime4kPreset: v });
+                mpvApi.setAnime4K(v);
+              }}
+            >
+              <option value="off">Off</option>
+              <option value="fast">Fast</option>
+              <option value="hq">High Quality (HQ)</option>
+            </select>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>SVP Motion Interpolation (48/60fps)</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Requires VapourSynth + SVPflow installed on Windows
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.svpEnabled}
+              onChange={(e) => {
+                onUpdateSettings({ svpEnabled: e.target.checked });
+                mpvApi.setSvp(e.target.checked);
+              }}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Visual Color Profile</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Kai (cinematic), Vivid (high contrast), or Original (neutral)
+              </div>
+            </div>
+            <select
+              className="select-field"
+              value={s.visualProfile}
+              onChange={(e) => {
+                const v = e.target.value as VisualProfile;
+                onUpdateSettings({ visualProfile: v });
+                mpvApi.setVisualProfile(v);
+              }}
+            >
+              <option value="kai">Kai</option>
+              <option value="vivid">Vivid</option>
+              <option value="original">Original</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      {tab === "appearance" && (
+        <div className="settings-section">
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>OLED Pure Black Mode</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                True #000000 background for OLED displays
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.oledMode}
+              onChange={(e) => onUpdateSettings({ oledMode: e.target.checked })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Auto-Hide Navigation Rail</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Distraction-free browsing; slides out when hovering the left edge
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.autoHideNav}
+              onChange={(e) => onUpdateSettings({ autoHideNav: e.target.checked })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Ratings Display</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Choose IMDb, Letterboxd, or all multi-source scores
+              </div>
+            </div>
+            <select
+              className="select-field"
+              value={s.ratingsDisplay}
+              onChange={(e) => onUpdateSettings({ ratingsDisplay: e.target.value as RatingsDisplay })}
+            >
+              <option value="both">IMDb + Letterboxd</option>
+              <option value="imdb">IMDb only</option>
+              <option value="letterboxd">Letterboxd only</option>
+              <option value="all">All (IMDb, Letterboxd, RT, Trakt, MAL)</option>
+              <option value="off">Off (Hide all ratings)</option>
+            </select>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Hero Banner Source</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Choose what headlines the Home screen carousel
+              </div>
+            </div>
+            <select
+              className="select-field"
+              value={s.heroSource}
+              onChange={(e) =>
+                onUpdateSettings({
+                  heroSource: e.target.value as ProfileSettings["heroSource"],
+                })
+              }
+            >
+              <option value="cinemeta">Featured Catalogs</option>
+              <option value="anime_schedule">Anime Daily Schedule</option>
+              <option value="off">Off (Disable Hero Banner)</option>
+            </select>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>TMDB API Key</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                For cast photos, studios, networks, and localized metadata
+              </div>
+              {tmdbMsg && (
+                <div style={{ fontSize: 12, color: tmdbMsg.ok ? "#4ade80" : "#f87171", marginTop: 4 }}>
+                  {tmdbMsg.text}
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                className="input-field"
+                value={tmdbDraft}
+                onChange={(e) => {
+                  setTmdbDraft(e.target.value);
+                  setTmdbMsg(null);
+                }}
+                placeholder="TMDB v3 key"
+              />
+              <button
+                className="btn-secondary"
+                disabled={verifyingTmdb}
+                onClick={async () => {
+                  const trimmed = tmdbDraft.trim();
+                  if (!trimmed) {
+                    onUpdateSettings({ tmdbApiKey: "" });
+                    setTmdbMsg({ ok: true, text: "Cleared" });
+                    return;
+                  }
+                  setVerifyingTmdb(true);
+                  const res = await verifyTmdbApiKey(trimmed);
+                  setVerifyingTmdb(false);
+                  if (res.ok) {
+                    onUpdateSettings({ tmdbApiKey: trimmed });
+                    setTmdbMsg({ ok: true, text: "✓ Verified & Saved" });
+                  } else {
+                    setTmdbMsg({ ok: false, text: res.error || "Invalid TMDB API key" });
+                  }
+                }}
+              >
+                {verifyingTmdb ? "Verifying…" : "Verify & Save"}
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>MDBList API Key</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                For Letterboxd, Trakt, and Rotten Tomatoes scores
+              </div>
+              {mdblistMsg && (
+                <div style={{ fontSize: 12, color: mdblistMsg.ok ? "#4ade80" : "#f87171", marginTop: 4 }}>
+                  {mdblistMsg.text}
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                className="input-field"
+                value={mdblistDraft}
+                onChange={(e) => {
+                  setMdblistDraft(e.target.value);
+                  setMdblistMsg(null);
+                }}
+                placeholder="MDBList key"
+              />
+              <button
+                className="btn-secondary"
+                disabled={verifyingMdblist}
+                onClick={async () => {
+                  const trimmed = mdblistDraft.trim();
+                  if (!trimmed) {
+                    onUpdateSettings({ mdblistApiKey: "" });
+                    setMdblistMsg({ ok: true, text: "Cleared" });
+                    return;
+                  }
+                  setVerifyingMdblist(true);
+                  const res = await verifyMdblistApiKey(trimmed);
+                  setVerifyingMdblist(false);
+                  if (res.ok) {
+                    onUpdateSettings({ mdblistApiKey: trimmed });
+                    setMdblistMsg({ ok: true, text: "✓ Verified & Saved" });
+                  } else {
+                    setMdblistMsg({ ok: false, text: res.error || "Invalid MDBList API key" });
+                  }
+                }}
+              >
+                {verifyingMdblist ? "Verifying…" : "Verify & Save"}
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Metadata Language</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                BCP-47 tag (e.g. en-US, ja-JP, es-ES, fr-FR)
+              </div>
+            </div>
+            <input
+              className="input-field"
+              value={s.metadataLanguage}
+              onChange={(e) => onUpdateSettings({ metadataLanguage: e.target.value })}
+            />
+          </div>
+        </div>
+      )}
+
+      {tab === "desktop" && (
+        <>
+          <div className="settings-section">
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>Discord Rich Presence</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                  Show what you&apos;re watching in real-time on Discord
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={desktop.discordRpc}
+                onChange={(e) => updateDesktop({ discordRpc: e.target.checked })}
+              />
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>Close on Exit</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                  When off, closing the window minimizes Alder to the system tray
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={desktop.closeOnExit}
+                onChange={(e) => updateDesktop({ closeOnExit: e.target.checked })}
+              />
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>Pause on Minimize</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                  Automatically pause playback when minimized
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={desktop.pauseOnMinimize}
+                onChange={(e) => updateDesktop({ pauseOnMinimize: e.target.checked })}
+              />
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>Pause on Lost Focus</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                  Automatically pause playback when another window is focused
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={desktop.pauseOnLostFocus}
+                onChange={(e) => updateDesktop({ pauseOnLostFocus: e.target.checked })}
+              />
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>Start in Fullscreen</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                  Launch Alder directly in fullscreen mode
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={desktop.autoFullscreen}
+                onChange={(e) => updateDesktop({ autoFullscreen: e.target.checked })}
+              />
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>Local Streaming Server (for P2P Torrents)</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                  Status:{" "}
+                  {s.disableP2P
+                    ? "Disabled (P2P streaming turned off)"
+                    : serverOk === null
+                    ? "Checking…"
+                    : serverOk
+                    ? "Connected"
+                    : "Not detected on port 11470"}
+                </div>
+              </div>
+              <input
+                className="input-field"
+                disabled={s.disableP2P}
+                value={s.streamingServerUrl}
+                onChange={(e) => onUpdateSettings({ streamingServerUrl: e.target.value })}
+              />
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>libmpv &amp; portable_config Diagnostics</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                  {mpvStat?.loaded
+                    ? `${mpvStat.version || "libmpv loaded"} · ${mpvStat.portable_config}`
+                    : mpvStat?.error || "libmpv not loaded"}
+                </div>
+              </div>
+              <button className="btn-secondary" onClick={() => desktopApi.openPortableConfig()}>
+                <FolderOpen size={15} /> Open portable_config
+              </button>
+            </div>
+          </div>
+
+          <div className="settings-section" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 16 }}>
+            <div>
+              <div style={{ fontWeight: 600, marginBottom: 6 }}>Profile Name</div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input
+                  className="input-field"
+                  value={nameDraft}
+                  onChange={(e) => {
+                    setNameDraft(e.target.value);
+                    setNameSaved(false);
+                  }}
+                  placeholder="Profile name"
+                />
+                <button
+                  className="btn-secondary"
+                  onClick={() => {
+                    const trimmed = nameDraft.trim();
+                    if (!trimmed) return;
+                    onUpdateProfile({ ...profile, name: trimmed });
+                    setNameSaved(true);
+                  }}
+                >
+                  {nameSaved ? "✓ Saved" : "Rename"}
+                </button>
+              </div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 6 }}>
+                {profile.email || (profile.authKey ? "Signed in via Stremio" : "Guest profile")}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={profile.shareStreams}
+                  onChange={(e) => onUpdateProfile({ ...profile, shareStreams: e.target.checked })}
+                />
+                Share addons with other profiles
+              </label>
+              <button
+                className="btn-secondary"
+                style={{ color: "#f87171", borderColor: "rgba(248,113,113,0.35)" }}
+                onClick={() => {
+                  deleteProfile(profile.id);
+                  onProfileDeleted();
+                }}
+              >
+                <Trash2 size={15} /> Remove Profile
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

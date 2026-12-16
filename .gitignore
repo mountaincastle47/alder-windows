@@ -1,0 +1,16 @@
+node_modules/
+dist/
+src-tauri/target/
+libmpv-2.dll
+.runtime-tmp/
+
+portable_config/LOG.txt
+portable_config/rtx_vsr_state.txt
+portable_config/shader-cache/
+portable_config/cache/
+
+*.7z
+*.zip
+*.log
+.env
+.env.*

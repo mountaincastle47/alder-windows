@@ -1,0 +1,617 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  FastForward,
+  FilePlus,
+  Maximize2,
+  Minimize2,
+  Pause,
+  PictureInPicture2,
+  Play,
+  RotateCcw,
+  RotateCw,
+  SlidersHorizontal,
+  Sparkles,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { desktopApi, mpvApi } from "../services/mpv";
+import { findActiveSkippableMarker } from "../services/timelineMarkers";
+import type {
+  Anime4KPreset,
+  AudioPreset,
+  MpvTrack,
+  ProfileSettings,
+  RankedStream,
+  TimelineMarker,
+  VisualProfile,
+} from "../services/types";
+
+interface Props {
+  title: string;
+  subtitle?: string;
+  timePos: number;
+  duration: number;
+  paused: boolean;
+  buffering: boolean;
+  volume: number;
+  muted: boolean;
+  speed: number;
+  tracks: MpvTrack[];
+  markers: TimelineMarker[];
+  rtxVsrActive: boolean;
+  settings: ProfileSettings;
+  streams: RankedStream[];
+  currentStreamIdx: number;
+  failoverBanner: string | null;
+  lowerQualityOffer: number | null;
+  onSwitchStream: (idx: number) => void;
+  onUpdateSettings: (patch: Partial<ProfileSettings>) => void;
+  onBack: () => void;
+  onNextEpisode?: () => void;
+}
+
+function fmtTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const s = Math.floor(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
+export const PlayerOverlay: React.FC<Props> = ({
+  title,
+  subtitle,
+  timePos,
+  duration,
+  paused,
+  buffering,
+  volume,
+  muted,
+  speed,
+  tracks,
+  markers,
+  rtxVsrActive,
+  settings,
+  streams,
+  currentStreamIdx,
+  failoverBanner,
+  lowerQualityOffer,
+  onSwitchStream,
+  onUpdateSettings,
+  onBack,
+  onNextEpisode,
+}) => {
+  const [hudVisible, setHudVisible] = useState(true);
+  const [drawer, setDrawer] = useState<"none" | "audio" | "video" | "sources">("none");
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [hoverTime, setHoverTime] = useState<{ x: number; sec: number; marker?: string } | null>(null);
+  const [subDelay, setSubDelay] = useState(0);
+  const [now, setNow] = useState(() => new Date());
+  const hideTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const bumpHud = () => {
+    setHudVisible(true);
+    if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    if (drawer === "none") {
+      hideTimer.current = window.setTimeout(() => setHudVisible(false), 3200);
+    }
+  };
+
+  useEffect(() => {
+    bumpHud();
+    return () => {
+      if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    };
+  }, [drawer]);
+
+  const activeSkip = useMemo(
+    () => findActiveSkippableMarker(markers, timePos * 1000),
+    [markers, timePos]
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      bumpHud();
+      if (e.code === "Space" || e.code === "KeyK") {
+        e.preventDefault();
+        mpvApi.command(["cycle", "pause"]);
+      } else if (e.code === "ArrowLeft" || e.code === "KeyJ") {
+        mpvApi.command(["seek", e.shiftKey ? "-30" : "-10", "relative"]);
+      } else if (e.code === "ArrowRight" || e.code === "KeyL") {
+        mpvApi.command(["seek", e.shiftKey ? "30" : "10", "relative"]);
+      } else if (e.code === "ArrowUp") {
+        e.preventDefault();
+        mpvApi.setProperty("volume", String(Math.min(150, Math.round(volume + 5))));
+      } else if (e.code === "ArrowDown") {
+        e.preventDefault();
+        mpvApi.setProperty("volume", String(Math.max(0, Math.round(volume - 5))));
+      } else if (e.code === "KeyM") {
+        mpvApi.command(["cycle", "mute"]);
+      } else if (e.code === "KeyF") {
+        toggleFs();
+      } else if (e.altKey && e.code === "KeyP") {
+        mpvApi.togglePip();
+      } else if (e.code === "KeyI") {
+        mpvApi.command(["script-binding", "stats/display-stats-toggle"]);
+      } else if (e.code === "KeyA") {
+        setDrawer((d) => (d === "audio" ? "none" : "audio"));
+      } else if (e.code === "KeyV") {
+        setDrawer((d) => (d === "video" ? "none" : "video"));
+      } else if (e.code === "KeyS" && streams.length > 0) {
+        setDrawer((d) => (d === "sources" ? "none" : "sources"));
+      } else if ((e.code === "Enter" || e.code === "Tab") && activeSkip?.endMs) {
+        e.preventDefault();
+        mpvApi.command(["seek", String(activeSkip.endMs / 1000), "absolute"]);
+      } else if (e.code === "Escape") {
+        if (drawer !== "none") setDrawer("none");
+        else if (isFullscreen) toggleFs();
+      } else if (e.shiftKey && e.code === "KeyR") {
+        mpvApi.toggleRtxVsr();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer, isFullscreen, volume, streams.length, activeSkip]);
+
+  const toggleFs = async () => {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      const next = !(await win.isFullscreen());
+      await win.setFullscreen(next);
+      setIsFullscreen(next);
+    } catch {
+      // ignore in browser mode
+    }
+  };
+
+  const etaStr = useMemo(() => {
+    if (!duration || duration <= timePos) return "";
+    const remainingMs = ((duration - timePos) / Math.max(speed, 0.25)) * 1000;
+    const end = new Date(now.getTime() + remainingMs);
+    return end.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }, [duration, timePos, speed, now]);
+
+  const clockStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  const audioTracks = tracks.filter((t) => t.type === "audio");
+  const subTracks = tracks.filter((t) => t.type === "sub");
+  const pct = duration > 0 ? Math.min(100, Math.max(0, (timePos / duration) * 100)) : 0;
+
+  return (
+    <div
+      className={`player-overlay ${!hudVisible && !paused && drawer === "none" ? "hud-hidden" : ""}`}
+      onMouseMove={bumpHud}
+      onDoubleClick={(e) => {
+        if (e.target === e.currentTarget) toggleFs();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          if (drawer !== "none") setDrawer("none");
+          else mpvApi.command(["cycle", "pause"]);
+        }
+      }}
+    >
+      {/* Top Bar */}
+      <div className="player-top">
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <button className="btn-secondary" style={{ padding: "8px 14px" }} onClick={onBack}>
+            <ArrowLeft size={16} /> Back
+          </button>
+          <div>
+            <div style={{ fontFamily: "var(--font-serif)", fontSize: 24, lineHeight: 1.1 }}>{title}</div>
+            {subtitle && <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>{subtitle}</div>}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <button
+            className={`badge-chip ${rtxVsrActive ? "rtx-on" : ""}`}
+            style={{ cursor: "pointer", padding: "6px 12px" }}
+            onClick={() => mpvApi.toggleRtxVsr()}
+            title="Toggle NVIDIA RTX Video Super Resolution (Shift+R)"
+          >
+            <Sparkles size={13} />
+            RTX VSR {rtxVsrActive ? "ON" : "OFF"}
+          </button>
+
+          <div className="badge-chip" style={{ padding: "6px 12px" }}>
+            {clockStr}
+            {etaStr ? ` · Ends ${etaStr}` : ""}
+          </div>
+
+          <button className="nav-btn" title="Picture-in-Picture" onClick={() => mpvApi.togglePip()}>
+            <PictureInPicture2 size={18} />
+          </button>
+          <button className="nav-btn" title="Fullscreen (F)" onClick={toggleFs}>
+            {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+          </button>
+        </div>
+      </div>
+
+      {/* Failover / Buffering Banners */}
+      {(failoverBanner || buffering || lowerQualityOffer !== null) && (
+        <div
+          style={{
+            position: "fixed",
+            top: 84,
+            left: "50%",
+            transform: "translateX(-50%)",
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            background: "rgba(14,16,21,0.92)",
+            border: "1px solid var(--border-strong)",
+            padding: "9px 18px",
+            borderRadius: 999,
+            fontSize: 13,
+            zIndex: 120,
+          }}
+        >
+          <span>{failoverBanner || (buffering ? "Buffering stream…" : "Stream is buffering repeatedly")}</span>
+          {lowerQualityOffer !== null && (
+            <button
+              className="btn-primary"
+              style={{ padding: "5px 12px", fontSize: 12 }}
+              onClick={() => onSwitchStream(lowerQualityOffer)}
+            >
+              Switch to {streams[lowerQualityOffer]?.quality || "faster source"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Skip Intro / Recap Pill */}
+      {activeSkip && activeSkip.endMs && (
+        <button
+          className="skip-pill"
+          onClick={() => mpvApi.command(["seek", String(activeSkip.endMs! / 1000), "absolute"])}
+        >
+          <FastForward size={16} />
+          Skip {activeSkip.title}
+        </button>
+      )}
+
+      {!activeSkip && onNextEpisode && duration > 60 && duration - timePos < 45 && (
+        <button className="skip-pill" onClick={onNextEpisode}>
+          <FastForward size={16} />
+          Next Episode
+        </button>
+      )}
+
+      {/* Audio / Video / Sources Drawers */}
+      {drawer === "audio" && (
+        <div className="player-drawer" onClick={(e) => e.stopPropagation()}>
+          <h4 style={{ margin: "0 0 10px" }}>Audio &amp; Subtitles</h4>
+
+          <div className="setting-row" style={{ paddingTop: 4 }}>
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 600 }}>Dialogue Boost</div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                Lifts center speech above music &amp; effects
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.dialogueBoost}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                onUpdateSettings({ dialogueBoost: enabled });
+                const ch = audioTracks.find((t) => t.selected)?.["demux-channel-count"] ?? 2;
+                mpvApi.setDialogueBoost(enabled, ch);
+              }}
+            />
+          </div>
+
+          <div className="setting-row">
+            <span style={{ fontSize: 13.5 }}>Audio Preset</span>
+            <select
+              className="select-field"
+              value={settings.audioPreset}
+              onChange={(e) => {
+                const preset = e.target.value as AudioPreset;
+                onUpdateSettings({ audioPreset: preset });
+                mpvApi.setAudioPreset(preset);
+              }}
+            >
+              <option value="default">Standard</option>
+              <option value="cinema">Cinema (Bass)</option>
+              <option value="night">Night Mode</option>
+            </select>
+          </div>
+
+          <div style={{ fontSize: 12, color: "var(--text-dim)", margin: "12px 0 6px" }}>AUDIO TRACKS</div>
+          {audioTracks.map((t) => (
+            <button
+              key={t.id}
+              className={`tab-btn ${t.selected ? "active" : ""}`}
+              style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
+              onClick={() => mpvApi.setProperty("aid", String(t.id))}
+            >
+              {t.lang ? `[${t.lang.toUpperCase()}] ` : ""}
+              {t.title || `Track ${t.id}`} {t.codec ? `(${t.codec})` : ""}
+            </button>
+          ))}
+
+          <div style={{ fontSize: 12, color: "var(--text-dim)", margin: "12px 0 6px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span>SUBTITLES</span>
+            <button
+              className="btn-secondary"
+              style={{ padding: "3px 9px", fontSize: 11.5 }}
+              onClick={async () => {
+                const path = await desktopApi.pickSubtitleFile();
+                if (path) {
+                  await mpvApi.command(["sub-add", path]);
+                }
+              }}
+            >
+              <FilePlus size={12} /> Load File…
+            </button>
+          </div>
+          <button
+            className={`tab-btn ${subTracks.every((t) => !t.selected) ? "active" : ""}`}
+            style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
+            onClick={() => mpvApi.setProperty("sid", "no")}
+          >
+            Off
+          </button>
+          {subTracks.map((t) => (
+            <button
+              key={t.id}
+              className={`tab-btn ${t.selected ? "active" : ""}`}
+              style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
+              onClick={() => mpvApi.setProperty("sid", String(t.id))}
+            >
+              {t.lang ? `[${t.lang.toUpperCase()}] ` : ""}
+              {t.title || `Subtitle ${t.id}`}
+            </button>
+          ))}
+
+          <div className="setting-row">
+            <span style={{ fontSize: 13 }}>Subtitle Delay</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                className="btn-secondary"
+                style={{ padding: "4px 10px" }}
+                onClick={() => {
+                  const next = +(subDelay - 0.5).toFixed(1);
+                  setSubDelay(next);
+                  mpvApi.setProperty("sub-delay", String(next));
+                }}
+              >
+                -0.5s
+              </button>
+              <span style={{ fontSize: 12.5, minWidth: 42, textAlign: "center" }}>{subDelay}s</span>
+              <button
+                className="btn-secondary"
+                style={{ padding: "4px 10px" }}
+                onClick={() => {
+                  const next = +(subDelay + 0.5).toFixed(1);
+                  setSubDelay(next);
+                  mpvApi.setProperty("sub-delay", String(next));
+                }}
+              >
+                +0.5s
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {drawer === "video" && (
+        <div className="player-drawer" onClick={(e) => e.stopPropagation()}>
+          <h4 style={{ margin: "0 0 10px" }}>Video, RTX VSR &amp; Kai</h4>
+
+          <div className="setting-row">
+            <span>NVIDIA RTX VSR</span>
+            <input
+              type="checkbox"
+              checked={rtxVsrActive}
+              onChange={() => mpvApi.toggleRtxVsr()}
+            />
+          </div>
+
+          <div className="setting-row">
+            <span>Anime4K Shaders</span>
+            <select
+              className="select-field"
+              value={settings.anime4kPreset}
+              onChange={(e) => {
+                const p = e.target.value as Anime4KPreset;
+                onUpdateSettings({ anime4kPreset: p });
+                mpvApi.setAnime4K(p);
+              }}
+            >
+              <option value="off">Off</option>
+              <option value="fast">Fast</option>
+              <option value="hq">High Quality</option>
+            </select>
+          </div>
+
+          <div className="setting-row">
+            <span>SVP Interpolation</span>
+            <input
+              type="checkbox"
+              checked={settings.svpEnabled}
+              onChange={(e) => {
+                const v = e.target.checked;
+                onUpdateSettings({ svpEnabled: v });
+                mpvApi.setSvp(v);
+              }}
+            />
+          </div>
+
+          <div className="setting-row">
+            <span>Visual Profile</span>
+            <select
+              className="select-field"
+              value={settings.visualProfile}
+              onChange={(e) => {
+                const v = e.target.value as VisualProfile;
+                onUpdateSettings({ visualProfile: v });
+                mpvApi.setVisualProfile(v);
+              }}
+            >
+              <option value="kai">Kai (Cinematic)</option>
+              <option value="vivid">Vivid</option>
+              <option value="original">Original</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      {drawer === "sources" && (
+        <div className="player-drawer" style={{ width: 440 }} onClick={(e) => e.stopPropagation()}>
+          <h4 style={{ margin: "0 0 10px" }}>Switch Source</h4>
+          {streams.map((s, idx) => (
+            <button
+              key={idx}
+              className={`tab-btn ${idx === currentStreamIdx ? "active" : ""}`}
+              style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
+              onClick={() => {
+                setDrawer("none");
+                onSwitchStream(idx);
+              }}
+            >
+              <strong>{s.quality}</strong> · {s.sizeLabel} · {s.release.slice(0, 42)}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Bottom Controls */}
+      <div className="player-bottom">
+        {hoverTime && (
+          <div
+            style={{
+              position: "fixed",
+              left: hoverTime.x,
+              bottom: 92,
+              transform: "translateX(-50%)",
+              background: "rgba(12,14,18,0.95)",
+              border: "1px solid var(--border-strong)",
+              padding: "4px 9px",
+              borderRadius: 6,
+              fontSize: 12,
+              pointerEvents: "none",
+            }}
+          >
+            {hoverTime.marker ? `${fmtTime(hoverTime.sec)} · ${hoverTime.marker}` : fmtTime(hoverTime.sec)}
+          </div>
+        )}
+
+        <div
+          className="timeline-track"
+          onMouseMove={(e) => {
+            if (!duration) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+            const sec = ratio * duration;
+            const ms = sec * 1000;
+            const currentMarker = markers.filter((m) => ms >= m.timeMs).pop();
+            setHoverTime({ x: e.clientX, sec, marker: currentMarker?.title });
+          }}
+          onMouseLeave={() => setHoverTime(null)}
+          onClick={(e) => {
+            if (!duration) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+            mpvApi.command(["seek", String(ratio * duration), "absolute"]);
+          }}
+        >
+          <div className="timeline-fill" style={{ width: `${pct}%` }} />
+          {duration > 0 &&
+            markers.map((m, i) => {
+              const left = Math.min(100, (m.timeMs / 1000 / duration) * 100);
+              const color =
+                m.type === "intro" || m.type === "recap"
+                  ? "#fbbf24"
+                  : m.type === "credits"
+                  ? "#6b8aff"
+                  : "rgba(255,255,255,0.6)";
+              return (
+                <div
+                  key={i}
+                  className="timeline-marker-tick"
+                  style={{ left: `${left}%`, background: color }}
+                  title={m.title}
+                />
+              );
+            })}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <button className="nav-btn" onClick={() => mpvApi.command(["cycle", "pause"])}>
+              {paused ? <Play size={20} /> : <Pause size={20} />}
+            </button>
+            <button className="nav-btn" onClick={() => mpvApi.command(["seek", "-10", "relative"])}>
+              <RotateCcw size={18} />
+            </button>
+            <button className="nav-btn" onClick={() => mpvApi.command(["seek", "10", "relative"])}>
+              <RotateCw size={18} />
+            </button>
+            <span style={{ fontSize: 13.5, fontVariantNumeric: "tabular-nums", marginLeft: 4 }}>
+              {fmtTime(timePos)} / {fmtTime(duration)}
+            </span>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <button className="nav-btn" onClick={() => mpvApi.command(["cycle", "mute"])}>
+              {muted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={150}
+              value={muted ? 0 : Math.round(volume)}
+              onChange={(e) => mpvApi.setProperty("volume", e.target.value)}
+              style={{ width: 88 }}
+            />
+            <button
+              className="btn-secondary"
+              style={{ padding: "6px 12px", fontSize: 12.5 }}
+              onClick={() => {
+                const next = speed >= 2 ? 1 : +(speed + 0.25).toFixed(2);
+                mpvApi.setProperty("speed", String(next));
+              }}
+            >
+              {speed}x
+            </button>
+            {streams.length > 0 && (
+              <button
+                className="btn-secondary"
+                style={{ padding: "6px 12px", fontSize: 12.5 }}
+                onClick={() => setDrawer(drawer === "sources" ? "none" : "sources")}
+              >
+                Sources
+              </button>
+            )}
+            <button
+              className="btn-secondary"
+              style={{ padding: "6px 12px", fontSize: 12.5 }}
+              onClick={() => setDrawer(drawer === "video" ? "none" : "video")}
+            >
+              <Sparkles size={14} /> Video / RTX
+            </button>
+            <button
+              className="btn-secondary"
+              style={{ padding: "6px 12px", fontSize: 12.5 }}
+              onClick={() => setDrawer(drawer === "audio" ? "none" : "audio")}
+            >
+              <SlidersHorizontal size={14} /> Audio &amp; Subs
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
