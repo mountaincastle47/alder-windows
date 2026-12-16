@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Bookmark, Check, ListFilter, Play, Star } from "lucide-react";
+import { ArrowLeft, Bookmark, Check, ListFilter, Play, Search, Star, X } from "lucide-react";
 import { extractFilmGlow } from "../services/ambientGlow";
 import { fetchEnrichedMetadata, filterShownRatings } from "../services/metadata";
 import { fetchMeta, parseVideoId } from "../services/stremio";
@@ -37,6 +37,7 @@ export const DetailsPage: React.FC<Props> = ({
   const [enriched, setEnriched] = useState<EnrichedMetadata | null>(null);
   const [glow, setGlow] = useState("rgba(107, 138, 255, 0.24)");
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
+  const [episodeQuery, setEpisodeQuery] = useState("");
 
   const progress = preview._progress || detail._progress;
   const resumeVideoId = progress?.videoId;
@@ -69,7 +70,29 @@ export const DetailsPage: React.FC<Props> = ({
         setSelectedSeason(hasResumeSeason ? resumeSeason! : firstSeason);
       }
     });
-    return () => {
+    const displayedEpisodes = useMemo(() => {
+    const q = episodeQuery.trim().toLowerCase();
+    if (!q) return seasonEpisodes;
+    return (detail.videos || []).filter((ep) => {
+      const s = ep.season ?? 1;
+      const n = ep.episode ?? ep.number ?? 1;
+      const code = `s${s}e${n}`;
+      const codePad = `s${String(s).padStart(2, "0")}e${String(n).padStart(2, "0")}`;
+      const text = [
+        ep.title || "",
+        ep.name || "",
+        ep.overview || "",
+        code,
+        codePad,
+        `e${n}`,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return text.includes(q);
+    });
+  }, [episodeQuery, seasonEpisodes, detail.videos]);
+
+  return () => {
       cancelled = true;
     };
   }, [preview.id, preview.type, addons, resumeSeason]);
@@ -96,7 +119,29 @@ export const DetailsPage: React.FC<Props> = ({
     extractFilmGlow(detail.background || detail.poster).then((g) => {
       if (!cancelled) setGlow(g);
     });
-    return () => {
+    const displayedEpisodes = useMemo(() => {
+    const q = episodeQuery.trim().toLowerCase();
+    if (!q) return seasonEpisodes;
+    return (detail.videos || []).filter((ep) => {
+      const s = ep.season ?? 1;
+      const n = ep.episode ?? ep.number ?? 1;
+      const code = `s${s}e${n}`;
+      const codePad = `s${String(s).padStart(2, "0")}e${String(n).padStart(2, "0")}`;
+      const text = [
+        ep.title || "",
+        ep.name || "",
+        ep.overview || "",
+        code,
+        codePad,
+        `e${n}`,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return text.includes(q);
+    });
+  }, [episodeQuery, seasonEpisodes, detail.videos]);
+
+  return () => {
       cancelled = true;
     };
   }, [detail.id, detail.background, settings.tmdbApiKey, settings.mdblistApiKey, settings.metadataLanguage]);
@@ -110,7 +155,29 @@ export const DetailsPage: React.FC<Props> = ({
   }, [detail.videos]);
 
   const seasonEpisodes = useMemo(() => {
-    return (detail.videos || []).filter((v) => (v.season ?? 1) === selectedSeason);
+    const displayedEpisodes = useMemo(() => {
+    const q = episodeQuery.trim().toLowerCase();
+    if (!q) return seasonEpisodes;
+    return (detail.videos || []).filter((ep) => {
+      const s = ep.season ?? 1;
+      const n = ep.episode ?? ep.number ?? 1;
+      const code = `s${s}e${n}`;
+      const codePad = `s${String(s).padStart(2, "0")}e${String(n).padStart(2, "0")}`;
+      const text = [
+        ep.title || "",
+        ep.name || "",
+        ep.overview || "",
+        code,
+        codePad,
+        `e${n}`,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return text.includes(q);
+    });
+  }, [episodeQuery, seasonEpisodes, detail.videos]);
+
+  return (detail.videos || []).filter((v) => (v.season ?? 1) === selectedSeason);
   }, [detail.videos, selectedSeason]);
 
   const displayTitle = enriched?.localizedTitle || detail.name;
@@ -155,6 +222,28 @@ export const DetailsPage: React.FC<Props> = ({
       onPlay(detail);
     }
   };
+
+  const displayedEpisodes = useMemo(() => {
+    const q = episodeQuery.trim().toLowerCase();
+    if (!q) return seasonEpisodes;
+    return (detail.videos || []).filter((ep) => {
+      const s = ep.season ?? 1;
+      const n = ep.episode ?? ep.number ?? 1;
+      const code = `s${s}e${n}`;
+      const codePad = `s${String(s).padStart(2, "0")}e${String(n).padStart(2, "0")}`;
+      const text = [
+        ep.title || "",
+        ep.name || "",
+        ep.overview || "",
+        code,
+        codePad,
+        `e${n}`,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return text.includes(q);
+    });
+  }, [episodeQuery, seasonEpisodes, detail.videos]);
 
   return (
     <div style={{ "--glow": glow } as React.CSSProperties}>
@@ -245,25 +334,94 @@ export const DetailsPage: React.FC<Props> = ({
         {/* Episodes */}
         {seasons.length > 0 && (
           <div>
-            <div className="rail-header" style={{ justifyContent: "flex-start", gap: 16 }}>
-              <h2 className="rail-title">Episodes</h2>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {seasons.map((s) => (
+            <div className="rail-header" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", flex: 1 }}>
+                <h2 className="rail-title">Episodes</h2>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {seasons.map((s) => {
+                    const isResumeSeason = resumeSeason === s;
+                    const isSelected = selectedSeason === s && !episodeQuery.trim();
+                    return (
+                      <button
+                        key={s}
+                        className={`tab-btn ${isSelected ? "active" : ""}`}
+                        style={{
+                          padding: "5px 12px",
+                          fontSize: 12.5,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          borderColor: isResumeSeason && !isSelected ? "rgba(243, 244, 247, 0.72)" : undefined,
+                          color: isResumeSeason && !isSelected ? "#f3f4f7" : undefined,
+                        }}
+                        onClick={() => {
+                          setEpisodeQuery("");
+                          setSelectedSeason(s);
+                        }}
+                      >
+                        <span>{s === 0 ? "Specials" : `Season ${s}`}</span>
+                        {isResumeSeason && (
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              padding: "1px 6px",
+                              borderRadius: 999,
+                              background: isSelected ? "#0b0c0f" : "#f3f4f7",
+                              color: isSelected ? "#f3f4f7" : "#0b0c0f",
+                            }}
+                          >
+                            {resumeEpisode !== undefined ? `E${resumeEpisode}` : "Watching"}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ position: "relative", minWidth: 250 }}>
+                <Search
+                  size={15}
+                  style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", opacity: 0.55 }}
+                />
+                <input
+                  className="input-field"
+                  style={{ width: "100%", paddingLeft: 32, paddingRight: 28, paddingTop: 7, paddingBottom: 7, fontSize: 13 }}
+                  placeholder="Search episodes in this series…"
+                  value={episodeQuery}
+                  onChange={(e) => setEpisodeQuery(e.target.value)}
+                />
+                {episodeQuery && (
                   <button
-                    key={s}
-                    className={`tab-btn ${selectedSeason === s ? "active" : ""}`}
-                    style={{ padding: "5px 12px", fontSize: 12.5 }}
-                    onClick={() => setSelectedSeason(s)}
+                    type="button"
+                    onClick={() => setEpisodeQuery("")}
+                    style={{
+                      position: "absolute",
+                      right: 8,
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      background: "transparent",
+                      border: "none",
+                      color: "var(--text-muted)",
+                      cursor: "pointer",
+                      padding: 2,
+                    }}
                   >
-                    {s === 0 ? "Specials" : `Season ${s}`}
-                    {resumeSeason === s ? " •" : ""}
+                    <X size={14} />
                   </button>
-                ))}
+                )}
               </div>
             </div>
 
+            {episodeQuery.trim() && (
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginBottom: 12 }}>
+                {displayedEpisodes.length} matching episode{displayedEpisodes.length === 1 ? "" : "s"} across all seasons
+              </div>
+            )}
+
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 14 }}>
-              {seasonEpisodes.map((ep) => {
+              {displayedEpisodes.map((ep) => {
                 const epSeason = ep.season ?? 1;
                 const epNum = ep.episode ?? ep.number ?? 1;
                 const isCurrent =
@@ -275,7 +433,29 @@ export const DetailsPage: React.FC<Props> = ({
                   (epSeason < resumeSeason ||
                     (epSeason === resumeSeason && epNum < resumeEpisode));
 
-                return (
+                const displayedEpisodes = useMemo(() => {
+    const q = episodeQuery.trim().toLowerCase();
+    if (!q) return seasonEpisodes;
+    return (detail.videos || []).filter((ep) => {
+      const s = ep.season ?? 1;
+      const n = ep.episode ?? ep.number ?? 1;
+      const code = `s${s}e${n}`;
+      const codePad = `s${String(s).padStart(2, "0")}e${String(n).padStart(2, "0")}`;
+      const text = [
+        ep.title || "",
+        ep.name || "",
+        ep.overview || "",
+        code,
+        codePad,
+        `e${n}`,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return text.includes(q);
+    });
+  }, [episodeQuery, seasonEpisodes, detail.videos]);
+
+  return (
                   <div
                     key={ep.id}
                     style={{
@@ -328,7 +508,7 @@ export const DetailsPage: React.FC<Props> = ({
                     )}
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                       <span style={{ fontWeight: 600, fontSize: 14 }}>
-                        E{epNum} · {ep.title || ep.name}
+                        {episodeQuery.trim() ? `S${epSeason} · ` : ""}E{epNum} · {ep.title || ep.name}
                       </span>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                         {isCurrent && progress && (

@@ -9,7 +9,7 @@ import { DetailsPage } from "./pages/DetailsPage";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { HomePage, type CatalogRail } from "./pages/HomePage";
 import { LibraryPage } from "./pages/LibraryPage";
-import { SearchPage } from "./pages/SearchPage";
+import { SearchPage, type SearchState } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { isTauri } from "./services/http";
 import { fetchAnimeAiringSeason, fetchAnimeScheduleToday } from "./services/metadata";
@@ -80,6 +80,11 @@ export const App: React.FC = () => {
   const [libraryItems, setLibraryItems] = useState<MetaPreview[]>([]);
   const [continueWatching, setContinueWatching] = useState<MetaPreview[]>([]);
   const [loadingCatalogs, setLoadingCatalogs] = useState(false);
+  const [searchState, setSearchState] = useState<SearchState>({
+    query: "",
+    results: [],
+    typeFilter: "all",
+  });
 
   // Sources Modal
   const [sourcesModal, setSourcesModal] = useState<{
@@ -132,6 +137,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.body.classList.toggle("oled-mode", Boolean(activeProfile?.settings.oledMode));
   }, [activeProfile?.settings.oledMode]);
+
+  useEffect(() => {
+    setSearchState({ query: "", results: [], typeFilter: "all" });
+  }, [activeProfile?.id]);
 
   // Load addons, catalogs, and library when profile activates
   useEffect(() => {
@@ -808,6 +817,8 @@ export const App: React.FC = () => {
                 profileId={activeProfile.id}
                 addons={addons}
                 hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                state={searchState}
+                onChangeState={setSearchState}
                 onOpenDetails={setSelectedItem}
                 onPlayNow={(it) => playItem(it)}
               />

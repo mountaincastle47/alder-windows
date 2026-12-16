@@ -1,14 +1,22 @@
-import React, { useState } from "react";
-import { Search as SearchIcon } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { Search as SearchIcon, X } from "lucide-react";
 import { PosterCard } from "../components/PosterCard";
 import { addRecentSearch, getRecentSearches } from "../services/profiles";
 import { fetchCatalog } from "../services/stremio";
 import type { MetaPreview, StremioAddon } from "../services/types";
 
+export interface SearchState {
+  query: string;
+  results: MetaPreview[];
+  typeFilter: "all" | "movie" | "series";
+}
+
 interface Props {
   profileId: string;
   addons: StremioAddon[];
   hideRatings?: boolean;
+  state: SearchState;
+  onChangeState: (next: SearchState) => void;
   onOpenDetails: (item: MetaPreview) => void;
   onPlayNow: (item: MetaPreview) => void;
 }
@@ -17,11 +25,11 @@ export const SearchPage: React.FC<Props> = ({
   profileId,
   addons,
   hideRatings,
+  state,
+  onChangeState,
   onOpenDetails,
   onPlayNow,
 }) => {
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<MetaPreview[]>([]);
   const [loading, setLoading] = useState(false);
   const [recent, setRecent] = useState<string[]>(() => getRecentSearches(profileId));
 
@@ -37,7 +45,6 @@ export const SearchPage: React.FC<Props> = ({
           .map((c) => ({ addon, catalog: c }))
       );
 
-      // Fallback to Cinemeta movie/series search if no explicit search catalog declared
       const targets =
         searchable.length > 0
           ? searchable
@@ -66,11 +73,26 @@ export const SearchPage: React.FC<Props> = ({
           }
         }
       }
-      setResults(merged);
+      onChangeState({ ...state, query: q, results: merged });
     } finally {
       setLoading(false);
     }
   };
+
+  const counts = useMemo(() => {
+    let movies = 0;
+    let series = 0;
+    for (const item of state.results) {
+      if (item.type === "movie") movies++;
+      else if (item.type === "series") series++;
+    }
+    return { all: state.results.length, movie: movies, series };
+  }, [state.results]);
+
+  const filtered = useMemo(() => {
+    if (state.typeFilter === "all") return state.results;
+    return state.results.filter((it) => it.type === state.typeFilter);
+  }, [state.results, state.typeFilter]);
 
   return (
     <div className="page-pad">
@@ -78,7 +100,7 @@ export const SearchPage: React.FC<Props> = ({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          runSearch(query);
+          runSearch(state.query);
         }}
         style={{ display: "flex", gap: 10, maxWidth: 640, marginBottom: 18 }}
       >
@@ -89,26 +111,66 @@ export const SearchPage: React.FC<Props> = ({
           />
           <input
             className="input-field"
-            style={{ width: "100%", paddingLeft: 42, fontSize: 15 }}
+            style={{ width: "100%", paddingLeft: 42, paddingRight: 36, fontSize: 15 }}
             placeholder="Search films, series, anime across all addons…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            autoFocus
+            value={state.query}
+            onChange={(e) => onChangeState({ ...state, query: e.target.value })}
+            autoFocus={!state.results.length}
           />
+          {state.query && (
+            <button
+              type="button"
+              onClick={() => onChangeState({ query: "", results: [], typeFilter: "all" })}
+              title="Clear search"
+              style={{
+                position: "absolute",
+                right: 10,
+                top: "50%",
+                transform: "translateY(-50%)",
+                background: "transparent",
+                border: "none",
+                color: "var(--text-muted)",
+                cursor: "pointer",
+                padding: 2,
+              }}
+            >
+              <X size={16} />
+            </button>
+          )}
         </div>
         <button className="btn-primary" type="submit" disabled={loading}>
           {loading ? "Searching…" : "Search"}
         </button>
       </form>
 
-      {recent.length > 0 && results.length === 0 && (
+      {state.results.length > 0 && (
+        <div className="settings-tabs" style={{ marginBottom: 22 }}>
+          {(
+            [
+              { id: "all", label: `All (${counts.all})` },
+              { id: "movie", label: `Films (${counts.movie})` },
+              { id: "series", label: `Series (${counts.series})` },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              className={`tab-btn ${state.typeFilter === f.id ? "active" : ""}`}
+              onClick={() => onChangeState({ ...state, typeFilter: f.id })}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {recent.length > 0 && state.results.length === 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 24 }}>
           {recent.map((r) => (
             <button
               key={r}
               className="tab-btn"
               onClick={() => {
-                setQuery(r);
+                onChangeState({ ...state, query: r });
                 runSearch(r);
               }}
             >
@@ -118,17 +180,23 @@ export const SearchPage: React.FC<Props> = ({
         </div>
       )}
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 20 }}>
-        {results.map((item) => (
-          <PosterCard
-            key={item.id}
-            item={item}
-            hideRatings={hideRatings}
-            onOpen={onOpenDetails}
-            onPlay={onPlayNow}
-          />
-        ))}
-      </div>
+      {filtered.length === 0 && state.results.length > 0 ? (
+        <div style={{ color: "var(--text-muted)", padding: "24px 0" }}>
+          No {state.typeFilter === "movie" ? "films" : "series"} in these search results.
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 20 }}>
+          {filtered.map((item) => (
+            <PosterCard
+              key={item.id}
+              item={item}
+              hideRatings={hideRatings}
+              onOpen={onOpenDetails}
+              onPlay={onPlayNow}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 };
