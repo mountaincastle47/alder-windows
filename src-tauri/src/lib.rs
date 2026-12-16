@@ -12,6 +12,10 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, WindowEvent};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE,
+    SWP_NOSIZE, SW_SHOW,
+};
 
 struct PipState {
     active: Mutex<bool>,
@@ -79,6 +83,16 @@ fn enable_dark_titlebar(hwnd_raw: isize) {
     }
 }
 
+fn bring_window_to_front(hwnd_raw: isize) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let behavior = AppBehaviorState::load();
@@ -134,6 +148,10 @@ pub fn run() {
             if let Ok(hwnd) = main_win.hwnd() {
                 let raw = hwnd.0 as isize;
                 enable_dark_titlebar(raw);
+                let _ = main_win.show();
+                let _ = main_win.unminimize();
+                let _ = main_win.set_focus();
+                bring_window_to_front(raw);
                 let mpv = app.state::<MpvEngine>();
                 if let Err(e) = mpv.init(raw, app.handle().clone()) {
                     eprintln!("[alder] libmpv init warning: {e}");
