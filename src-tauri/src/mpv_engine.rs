@@ -596,7 +596,10 @@ pub async fn mpv_load(
         }
         eng.set_visible(true);
         eng.resize_child();
-        eng.command(&["loadfile", &url, "replace"])
+        let _ = eng.set_property("pause", "no");
+        let res = eng.command(&["loadfile", &url, "replace"]);
+        let _ = eng.set_property("pause", "no");
+        res
     })
     .await
     .map_err(|e| e.to_string())?
