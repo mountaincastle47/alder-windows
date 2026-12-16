@@ -453,60 +453,64 @@ impl MpvEngine {
         // mpv renders directly to parent_hwnd; WebView2 overlays it via DefaultBackgroundColor={0,0,0,0}
     }
 
-    pub fn command(&self, args: &[&str]) -> Result<(), String> {
+    fn snapshot_handle(&self) -> Result<(Arc<MpvApi>, usize), String> {
         let guard = self.inner.lock().unwrap();
         let inner = guard.as_ref().ok_or_else(|| "mpv not initialized".to_string())?;
+        Ok((inner.api.clone(), inner.handle as usize))
+    }
+
+    pub fn command(&self, args: &[&str]) -> Result<(), String> {
+        let (api, handle_usize) = self.snapshot_handle()?;
+        let handle = handle_usize as *mut c_void;
         let cstrings: Vec<CString> = args
             .iter()
             .map(|a| CString::new(*a).unwrap_or_else(|_| CString::new("").unwrap()))
             .collect();
         let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(ptr::null());
-        let rc = unsafe { (inner.api.mpv_command)(inner.handle, ptrs.as_mut_ptr()) };
+        let rc = unsafe { (api.mpv_command)(handle, ptrs.as_mut_ptr()) };
         if rc < 0 {
-            Err(inner.api.err_str(rc))
+            Err(api.err_str(rc))
         } else {
             Ok(())
         }
     }
 
     pub fn command_string(&self, cmd: &str) -> Result<(), String> {
-        let guard = self.inner.lock().unwrap();
-        let inner = guard.as_ref().ok_or_else(|| "mpv not initialized".to_string())?;
+        let (api, handle_usize) = self.snapshot_handle()?;
+        let handle = handle_usize as *mut c_void;
         let c = CString::new(cmd).map_err(|e| e.to_string())?;
-        let rc = unsafe { (inner.api.mpv_command_string)(inner.handle, c.as_ptr()) };
+        let rc = unsafe { (api.mpv_command_string)(handle, c.as_ptr()) };
         if rc < 0 {
-            Err(inner.api.err_str(rc))
+            Err(api.err_str(rc))
         } else {
             Ok(())
         }
     }
 
     pub fn set_property(&self, name: &str, value: &str) -> Result<(), String> {
-        let guard = self.inner.lock().unwrap();
-        let inner = guard.as_ref().ok_or_else(|| "mpv not initialized".to_string())?;
+        let (api, handle_usize) = self.snapshot_handle()?;
+        let handle = handle_usize as *mut c_void;
         let cname = CString::new(name).map_err(|e| e.to_string())?;
         let cval = CString::new(value).map_err(|e| e.to_string())?;
-        let rc = unsafe {
-            (inner.api.mpv_set_property_string)(inner.handle, cname.as_ptr(), cval.as_ptr())
-        };
+        let rc = unsafe { (api.mpv_set_property_string)(handle, cname.as_ptr(), cval.as_ptr()) };
         if rc < 0 {
-            Err(inner.api.err_str(rc))
+            Err(api.err_str(rc))
         } else {
             Ok(())
         }
     }
 
     pub fn get_property(&self, name: &str) -> Result<Option<String>, String> {
-        let guard = self.inner.lock().unwrap();
-        let inner = guard.as_ref().ok_or_else(|| "mpv not initialized".to_string())?;
+        let (api, handle_usize) = self.snapshot_handle()?;
+        let handle = handle_usize as *mut c_void;
         let cname = CString::new(name).map_err(|e| e.to_string())?;
-        let ptr = unsafe { (inner.api.mpv_get_property_string)(inner.handle, cname.as_ptr()) };
+        let ptr = unsafe { (api.mpv_get_property_string)(handle, cname.as_ptr()) };
         if ptr.is_null() {
             Ok(None)
         } else {
             let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
-            unsafe { (inner.api.mpv_free)(ptr as *mut c_void) };
+            unsafe { (api.mpv_free)(ptr as *mut c_void) };
             Ok(Some(s))
         }
     }
@@ -559,161 +563,219 @@ pub fn build_anime4k_shaders(preset: &str) -> String {
 }
 
 #[tauri::command]
-pub fn mpv_status(engine: tauri::State<'_, MpvEngine>) -> MpvStatus {
+pub fn mpv_status(engine: tauri::State<'_, Arc<MpvEngine>>) -> MpvStatus {
     engine.status()
 }
 
 #[tauri::command]
-pub fn mpv_load(
-    engine: tauri::State<'_, MpvEngine>,
+pub async fn mpv_load(
+    engine: tauri::State<'_, Arc<MpvEngine>>,
     url: String,
     start_secs: Option<f64>,
     title: Option<String>,
     headers: Option<Vec<String>>,
 ) -> Result<(), String> {
-    if let Some(t) = title {
-        let _ = engine.set_property("force-media-title", &t);
-    }
-    if let Some(h) = headers {
-        if !h.is_empty() {
-            let _ = engine.set_property("http-header-fields", &h.join(","));
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(t) = title {
+            let _ = eng.set_property("force-media-title", &t);
         }
-    }
-    if let Some(s) = start_secs {
-        if s > 1.0 {
-            let _ = engine.set_property("start", &format!("+{:.2}", s));
+        if let Some(h) = headers {
+            if !h.is_empty() {
+                let _ = eng.set_property("http-header-fields", &h.join(","));
+            }
+        }
+        if let Some(s) = start_secs {
+            if s > 1.0 {
+                let _ = eng.set_property("start", &format!("+{:.2}", s));
+            } else {
+                let _ = eng.set_property("start", "none");
+            }
         } else {
-            let _ = engine.set_property("start", "none");
+            let _ = eng.set_property("start", "none");
         }
-    } else {
-        let _ = engine.set_property("start", "none");
-    }
-    engine.set_visible(true);
-    engine.resize_child();
-    engine.command(&["loadfile", &url, "replace"])
+        eng.set_visible(true);
+        eng.resize_child();
+        eng.command(&["loadfile", &url, "replace"])
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_stop(engine: tauri::State<'_, MpvEngine>) -> Result<(), String> {
-    let _ = engine.command(&["stop"]);
-    engine.set_visible(false);
-    Ok(())
+pub async fn mpv_stop(engine: tauri::State<'_, Arc<MpvEngine>>) -> Result<(), String> {
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = eng.command(&["stop"]);
+        eng.set_visible(false);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_command(engine: tauri::State<'_, MpvEngine>, args: Vec<String>) -> Result<(), String> {
-    let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    engine.command(&refs)
+pub async fn mpv_command(
+    engine: tauri::State<'_, Arc<MpvEngine>>,
+    args: Vec<String>,
+) -> Result<(), String> {
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        eng.command(&refs)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_set_property(
-    engine: tauri::State<'_, MpvEngine>,
+pub async fn mpv_set_property(
+    engine: tauri::State<'_, Arc<MpvEngine>>,
     name: String,
     value: String,
 ) -> Result<(), String> {
-    engine.set_property(&name, &value)
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || eng.set_property(&name, &value))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_get_property(
-    engine: tauri::State<'_, MpvEngine>,
+pub async fn mpv_get_property(
+    engine: tauri::State<'_, Arc<MpvEngine>>,
     name: String,
 ) -> Result<Option<String>, String> {
-    engine.get_property(&name)
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || eng.get_property(&name))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_toggle_rtx_vsr(engine: tauri::State<'_, MpvEngine>) -> Result<(), String> {
-    engine.command(&["script-message", "toggle-rtx-vsr"])
+pub async fn mpv_toggle_rtx_vsr(engine: tauri::State<'_, Arc<MpvEngine>>) -> Result<(), String> {
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || eng.command(&["script-message", "toggle-rtx-vsr"]))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_set_dialogue_boost(
-    engine: tauri::State<'_, MpvEngine>,
+pub async fn mpv_set_dialogue_boost(
+    engine: tauri::State<'_, Arc<MpvEngine>>,
     enabled: bool,
     channels: Option<u32>,
 ) -> Result<(), String> {
-    let _ = engine.command_string("af remove @dialogue_boost");
-    if enabled {
-        let filter = build_dialogue_boost_filter(channels.unwrap_or(2));
-        engine.command(&["af", "add", &filter])
-    } else {
-        Ok(())
-    }
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = eng.command_string("af remove @dialogue_boost");
+        if enabled {
+            let filter = build_dialogue_boost_filter(channels.unwrap_or(2));
+            eng.command(&["af", "add", &filter])
+        } else {
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_set_anime4k(engine: tauri::State<'_, MpvEngine>, preset: String) -> Result<(), String> {
-    let shaders = build_anime4k_shaders(&preset);
-    engine.set_property("glsl-shaders", &shaders)
-}
-
-#[tauri::command]
-pub fn mpv_set_visual_profile(
-    engine: tauri::State<'_, MpvEngine>,
-    profile: String,
-) -> Result<(), String> {
-    match profile.as_str() {
-        "kai" => {
-            let _ = engine.set_property("contrast", "4");
-            let _ = engine.set_property("saturation", "6");
-            let _ = engine.set_property("gamma", "2");
-        }
-        "vivid" => {
-            let _ = engine.set_property("contrast", "8");
-            let _ = engine.set_property("saturation", "12");
-            let _ = engine.set_property("gamma", "3");
-        }
-        _ => {
-            let _ = engine.set_property("contrast", "0");
-            let _ = engine.set_property("saturation", "0");
-            let _ = engine.set_property("gamma", "0");
-        }
-    }
-    engine.command(&["show-text", &format!("Visual Profile: {}", profile.to_uppercase()), "2000"])
-}
-
-#[tauri::command]
-pub fn mpv_set_audio_preset(
-    engine: tauri::State<'_, MpvEngine>,
+pub async fn mpv_set_anime4k(
+    engine: tauri::State<'_, Arc<MpvEngine>>,
     preset: String,
 ) -> Result<(), String> {
-    let _ = engine.command_string("af remove @kai_preset");
-    match preset.as_str() {
-        "night" => {
-            let _ = engine.command(&[
-                "af",
-                "add",
-                "@kai_preset:lavfi=[acompressor=threshold=-20dB:ratio=4:attack=20:release=250]",
-            ]);
-        }
-        "cinema" => {
-            let _ = engine.command(&[
-                "af",
-                "add",
-                "@kai_preset:lavfi=[equalizer=f=60:width_type=o:width=1:g=2]",
-            ]);
-        }
-        _ => {}
-    }
-    engine.command(&["show-text", &format!("Audio Preset: {}", preset.to_uppercase()), "2000"])
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let shaders = build_anime4k_shaders(&preset);
+        eng.set_property("glsl-shaders", &shaders)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_set_svp(engine: tauri::State<'_, MpvEngine>, enabled: bool) -> Result<(), String> {
-    let _ = engine.command_string("vf remove @SVP");
-    if enabled {
-        let portable = resolve_portable_config();
-        let vpy = portable.join("svp_cinema.vpy");
-        let filter = format!(
-            "@SVP:vapoursynth=\"{}\":buffered-frames=8:concurrent-frames=16",
-            vpy.to_string_lossy().replace('\\', "/")
-        );
-        engine.command(&["vf", "add", &filter])
-    } else {
-        Ok(())
-    }
+pub async fn mpv_set_visual_profile(
+    engine: tauri::State<'_, Arc<MpvEngine>>,
+    profile: String,
+) -> Result<(), String> {
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        match profile.as_str() {
+            "kai" => {
+                let _ = eng.set_property("contrast", "4");
+                let _ = eng.set_property("saturation", "6");
+                let _ = eng.set_property("gamma", "2");
+            }
+            "vivid" => {
+                let _ = eng.set_property("contrast", "8");
+                let _ = eng.set_property("saturation", "12");
+                let _ = eng.set_property("gamma", "3");
+            }
+            _ => {
+                let _ = eng.set_property("contrast", "0");
+                let _ = eng.set_property("saturation", "0");
+                let _ = eng.set_property("gamma", "0");
+            }
+        }
+        eng.command(&["show-text", &format!("Visual Profile: {}", profile.to_uppercase()), "2000"])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn mpv_set_audio_preset(
+    engine: tauri::State<'_, Arc<MpvEngine>>,
+    preset: String,
+) -> Result<(), String> {
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = eng.command_string("af remove @kai_preset");
+        match preset.as_str() {
+            "night" => {
+                let _ = eng.command(&[
+                    "af",
+                    "add",
+                    "@kai_preset:lavfi=[acompressor=threshold=-20dB:ratio=4:attack=20:release=250]",
+                ]);
+            }
+            "cinema" => {
+                let _ = eng.command(&[
+                    "af",
+                    "add",
+                    "@kai_preset:lavfi=[equalizer=f=60:width_type=o:width=1:g=2]",
+                ]);
+            }
+            _ => {}
+        }
+        eng.command(&["show-text", &format!("Audio Preset: {}", preset.to_uppercase()), "2000"])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn mpv_set_svp(
+    engine: tauri::State<'_, Arc<MpvEngine>>,
+    enabled: bool,
+) -> Result<(), String> {
+    let eng = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = eng.command_string("vf remove @SVP");
+        if enabled {
+            let portable = resolve_portable_config();
+            let vpy = portable.join("svp_cinema.vpy");
+            let filter = format!(
+                "@SVP:vapoursynth=\"{}\":buffered-frames=8:concurrent-frames=16",
+                vpy.to_string_lossy().replace('\\', "/")
+            );
+            eng.command(&["vf", "add", &filter])
+        } else {
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

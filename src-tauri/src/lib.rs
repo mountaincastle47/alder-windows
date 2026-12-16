@@ -6,7 +6,7 @@ mod stremio_proxy;
 use discord_rpc::DiscordState;
 use mpv_engine::MpvEngine;
 use settings_ini::AppBehaviorState;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, WindowEvent};
@@ -104,7 +104,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .manage(MpvEngine::new())
+        .manage(Arc::new(MpvEngine::new()))
         .manage(discord_state)
         .manage(behavior)
         .manage(PipState {
@@ -152,7 +152,7 @@ pub fn run() {
                 let _ = main_win.unminimize();
                 let _ = main_win.set_focus();
                 bring_window_to_front(raw);
-                let mpv = app.state::<MpvEngine>();
+                let mpv = app.state::<Arc<MpvEngine>>();
                 if let Err(e) = mpv.init(raw, app.handle().clone()) {
                     eprintln!("[alder] libmpv init warning: {e}");
                 } else {
@@ -186,11 +186,13 @@ pub fn run() {
                         }
                     }
                     "pause" => {
-                        let mpv = app.state::<MpvEngine>();
-                        let _ = mpv.command(&["cycle", "pause"]);
+                        let mpv = app.state::<Arc<MpvEngine>>().inner().clone();
+                        std::thread::spawn(move || {
+                            let _ = mpv.command(&["cycle", "pause"]);
+                        });
                     }
                     "quit" => {
-                        app.state::<MpvEngine>().shutdown();
+                        app.state::<Arc<MpvEngine>>().shutdown();
                         app.exit(0);
                     }
                     _ => {}
@@ -218,11 +220,14 @@ pub fn run() {
             let app = window.app_handle();
             match event {
                 WindowEvent::Resized(_) => {
-                    app.state::<MpvEngine>().resize_child();
+                    app.state::<Arc<MpvEngine>>().resize_child();
                     if let Ok(true) = window.is_minimized() {
                         let s = app.state::<AppBehaviorState>().settings.lock().unwrap().clone();
                         if s.pause_on_minimize {
-                            let _ = app.state::<MpvEngine>().set_property("pause", "yes");
+                            let mpv = app.state::<Arc<MpvEngine>>().inner().clone();
+                            std::thread::spawn(move || {
+                                let _ = mpv.set_property("pause", "yes");
+                            });
                         }
                     }
                 }
@@ -230,7 +235,10 @@ pub fn run() {
                     if !focused {
                         let s = app.state::<AppBehaviorState>().settings.lock().unwrap().clone();
                         if s.pause_on_lost_focus {
-                            let _ = app.state::<MpvEngine>().set_property("pause", "yes");
+                            let mpv = app.state::<Arc<MpvEngine>>().inner().clone();
+                            std::thread::spawn(move || {
+                                let _ = mpv.set_property("pause", "yes");
+                            });
                         }
                     }
                 }
@@ -240,7 +248,7 @@ pub fn run() {
                         api.prevent_close();
                         let _ = window.hide();
                     } else {
-                        app.state::<MpvEngine>().shutdown();
+                        app.state::<Arc<MpvEngine>>().shutdown();
                     }
                 }
                 WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {

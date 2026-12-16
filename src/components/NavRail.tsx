@@ -5,6 +5,8 @@ import {
   Compass,
   FolderOpen,
   Home,
+  Maximize2,
+  Minimize2,
   Puzzle,
   Search,
   Settings,
@@ -26,6 +28,8 @@ interface Props {
   profile: Profile;
   onSwitchProfile: () => void;
   onOpenLocalFile: () => void;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
   autoHide: boolean;
 }
 
@@ -35,6 +39,8 @@ export const NavRail: React.FC<Props> = ({
   profile,
   onSwitchProfile,
   onOpenLocalFile,
+  isFullscreen,
+  onToggleFullscreen,
   autoHide,
 }) => {
   const items: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
@@ -69,6 +75,13 @@ export const NavRail: React.FC<Props> = ({
         onClick={onOpenLocalFile}
       >
         <FolderOpen size={19} />
+      </button>
+      <button
+        className="nav-btn"
+        title={isFullscreen ? "Exit Fullscreen (F11)" : "Fullscreen (F11)"}
+        onClick={onToggleFullscreen}
+      >
+        {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
       </button>
       <div
         className="profile-dot"

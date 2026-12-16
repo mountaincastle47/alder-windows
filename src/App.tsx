@@ -114,8 +114,40 @@ export const App: React.FC = () => {
   const [rtxVsrReason, setRtxVsrReason] = useState("");
   const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
   const [lowerQualityOffer, setLowerQualityOffer] = useState<number | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      const next = !(await win.isFullscreen());
+      await win.setFullscreen(next);
+      setIsFullscreen(next);
+    } catch {
+      // ignore in browser mode
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().isFullscreen())
+      .then(setIsFullscreen)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.code === "F11") {
+        e.preventDefault();
+        toggleFullscreen();
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, [toggleFullscreen]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -523,14 +555,15 @@ export const App: React.FC = () => {
 
   const stopPlayback = useCallback(async () => {
     if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
-    await persistPlaybackProgress();
-    await mpvApi.stop();
+    const savePromise = persistPlaybackProgress();
+    // Clear player UI immediately so returning to menu is instant
     setSession(null);
     setFailoverBanner(null);
     setLowerQualityOffer(null);
     if (activeProfile) {
       desktopApi.setDiscordActivity("Browsing Alder", activeProfile.name);
     }
+    await Promise.allSettled([savePromise, mpvApi.stop()]);
   }, [activeProfile, persistPlaybackProgress]);
 
   // Subscribe to mpv events & properties
@@ -756,6 +789,8 @@ export const App: React.FC = () => {
               setActiveProfile(null);
             }}
             onOpenLocalFile={handleOpenLocalFilePrompt}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={toggleFullscreen}
             autoHide={activeProfile.settings.autoHideNav}
           />
 
@@ -966,6 +1001,8 @@ export const App: React.FC = () => {
           }}
           onUpdateSettings={handleUpdateSettings}
           onBack={stopPlayback}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={toggleFullscreen}
           onNextEpisode={
             session.item.type === "series"
               ? async () => {

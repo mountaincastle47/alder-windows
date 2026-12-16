@@ -51,6 +51,8 @@ interface Props {
   onUpdateSettings: (patch: Partial<ProfileSettings>) => void;
   onBack: () => void;
   onNextEpisode?: () => void;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
 }
 
 function fmtTime(sec: number): string {
@@ -87,10 +89,11 @@ export const PlayerOverlay: React.FC<Props> = ({
   onUpdateSettings,
   onBack,
   onNextEpisode,
+  isFullscreen,
+  onToggleFullscreen,
 }) => {
   const [hudVisible, setHudVisible] = useState(true);
   const [drawer, setDrawer] = useState<"none" | "audio" | "video" | "sources">("none");
-  const [isFullscreen, setIsFullscreen] = useState(false);
   const [hoverTime, setHoverTime] = useState<{ x: number; sec: number; marker?: string } | null>(null);
   const [subDelay, setSubDelay] = useState(0);
   const [now, setNow] = useState(() => new Date());
@@ -191,7 +194,7 @@ export const PlayerOverlay: React.FC<Props> = ({
       } else if (e.code === "KeyM") {
         mpvApi.command(["cycle", "mute"]);
       } else if (e.code === "KeyF") {
-        toggleFs();
+        onToggleFullscreen();
       } else if (e.altKey && e.code === "KeyP") {
         mpvApi.togglePip();
       } else if (e.code === "KeyI") {
@@ -207,26 +210,14 @@ export const PlayerOverlay: React.FC<Props> = ({
         mpvApi.command(["seek", String(activeSkip.endMs / 1000), "absolute"]);
       } else if (e.code === "Escape") {
         if (drawer !== "none") setDrawer("none");
-        else if (isFullscreen) toggleFs();
+        else if (isFullscreen) onToggleFullscreen();
       } else if (e.shiftKey && e.code === "KeyR") {
         mpvApi.toggleRtxVsr();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [drawer, isFullscreen, volume, streams.length, activeSkip]);
-
-  const toggleFs = async () => {
-    try {
-      const { getCurrentWindow } = await import("@tauri-apps/api/window");
-      const win = getCurrentWindow();
-      const next = !(await win.isFullscreen());
-      await win.setFullscreen(next);
-      setIsFullscreen(next);
-    } catch {
-      // ignore in browser mode
-    }
-  };
+  }, [drawer, isFullscreen, volume, streams.length, activeSkip, onToggleFullscreen]);
 
   const etaStr = useMemo(() => {
     if (!duration || duration <= timePos) return "";
@@ -246,7 +237,7 @@ export const PlayerOverlay: React.FC<Props> = ({
       className={`player-overlay ${!hudVisible && !paused && drawer === "none" ? "hud-hidden" : ""}`}
       onMouseMove={bumpHud}
       onDoubleClick={(e) => {
-        if (e.target === e.currentTarget) toggleFs();
+        if (e.target === e.currentTarget) onToggleFullscreen();
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
@@ -286,7 +277,7 @@ export const PlayerOverlay: React.FC<Props> = ({
           <button className="nav-btn" title="Picture-in-Picture" onClick={() => mpvApi.togglePip()}>
             <PictureInPicture2 size={18} />
           </button>
-          <button className="nav-btn" title="Fullscreen (F)" onClick={toggleFs}>
+          <button className="nav-btn" title="Fullscreen (F)" onClick={onToggleFullscreen}>
             {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
           </button>
         </div>
