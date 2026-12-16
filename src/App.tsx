@@ -103,6 +103,8 @@ export const App: React.FC = () => {
   const [mkvChapters, setMkvChapters] = useState<MkvChapter[]>([]);
   const [markers, setMarkers] = useState<TimelineMarker[]>([]);
   const [rtxVsrActive, setRtxVsrActive] = useState(false);
+  const [rtxVsrPersisted, setRtxVsrPersisted] = useState(false);
+  const [rtxVsrReason, setRtxVsrReason] = useState("");
   const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
   const [lowerQualityOffer, setLowerQualityOffer] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -534,6 +536,10 @@ export const App: React.FC = () => {
           );
         } else if (name === "user-data/rtx-vsr-active") {
           setRtxVsrActive(Boolean(value));
+        } else if (name === "user-data/rtx-vsr-persisted-enabled") {
+          setRtxVsrPersisted(Boolean(value));
+        } else if (name === "user-data/rtx-vsr-reason" && typeof value === "string") {
+          setRtxVsrReason(value);
         }
       })
       .then((fn) => {
@@ -872,6 +878,8 @@ export const App: React.FC = () => {
           tracks={tracks}
           markers={markers}
           rtxVsrActive={rtxVsrActive}
+          rtxVsrPersisted={rtxVsrPersisted}
+          rtxVsrReason={rtxVsrReason}
           settings={activeProfile.settings}
           streams={session.streams}
           currentStreamIdx={session.currentIdx}

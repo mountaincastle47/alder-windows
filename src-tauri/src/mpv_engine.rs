@@ -278,6 +278,7 @@ impl MpvEngine {
             ("video-params", MPV_FORMAT_STRING),
             ("user-data/rtx-vsr-active", MPV_FORMAT_FLAG),
             ("user-data/rtx-vsr-persisted-enabled", MPV_FORMAT_FLAG),
+            ("user-data/rtx-vsr-reason", MPV_FORMAT_STRING),
             ("glsl-shaders", MPV_FORMAT_STRING),
             ("vf", MPV_FORMAT_STRING),
             ("af", MPV_FORMAT_STRING),

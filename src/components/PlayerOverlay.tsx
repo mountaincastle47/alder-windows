@@ -40,6 +40,8 @@ interface Props {
   tracks: MpvTrack[];
   markers: TimelineMarker[];
   rtxVsrActive: boolean;
+  rtxVsrPersisted?: boolean;
+  rtxVsrReason?: string;
   settings: ProfileSettings;
   streams: RankedStream[];
   currentStreamIdx: number;
@@ -74,6 +76,8 @@ export const PlayerOverlay: React.FC<Props> = ({
   tracks,
   markers,
   rtxVsrActive,
+  rtxVsrPersisted = false,
+  rtxVsrReason = "",
   settings,
   streams,
   currentStreamIdx,
@@ -116,6 +120,57 @@ export const PlayerOverlay: React.FC<Props> = ({
     () => findActiveSkippableMarker(markers, timePos * 1000),
     [markers, timePos]
   );
+
+  const rtxUi = useMemo(() => {
+    if (rtxVsrActive) {
+      return {
+        cls: "rtx-on",
+        label: "RTX VSR ON",
+        detail: rtxVsrReason ? `Active (${rtxVsrReason})` : "Active — upscaling stream",
+      };
+    }
+    if (rtxVsrPersisted) {
+      const r = rtxVsrReason || "";
+      if (/Native|Scale ~1\.0x/i.test(r)) {
+        return {
+          cls: "rtx-standby",
+          label: "RTX VSR N/A (≥ Display)",
+          detail: `Upscaling not needed — stream resolution meets or exceeds your display (${r}).`,
+        };
+      }
+      if (/Dolby Vision/i.test(r)) {
+        return {
+          cls: "rtx-standby",
+          label: "RTX VSR N/A (Dolby Vision)",
+          detail: "Bypassed to preserve Dolby Vision colors.",
+        };
+      }
+      if (/Anime4K/i.test(r)) {
+        return {
+          cls: "rtx-standby",
+          label: "RTX VSR N/A (Anime4K)",
+          detail: "Yielding to active Anime4K shaders.",
+        };
+      }
+      if (/gpu-api/i.test(r)) {
+        return {
+          cls: "rtx-standby",
+          label: "RTX VSR N/A (Non-D3D11)",
+          detail: `Requires D3D11 GPU API (${r}).`,
+        };
+      }
+      return {
+        cls: "rtx-standby",
+        label: "RTX VSR Standby",
+        detail: r || "Enabled — waiting for eligible lower-resolution stream.",
+      };
+    }
+    return {
+      cls: "",
+      label: "RTX VSR OFF",
+      detail: "Click or press Shift+R to enable NVIDIA RTX Video Super Resolution.",
+    };
+  }, [rtxVsrActive, rtxVsrPersisted, rtxVsrReason]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -214,13 +269,13 @@ export const PlayerOverlay: React.FC<Props> = ({
 
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <button
-            className={`badge-chip ${rtxVsrActive ? "rtx-on" : ""}`}
+            className={`badge-chip ${rtxUi.cls}`}
             style={{ cursor: "pointer", padding: "6px 12px" }}
             onClick={() => mpvApi.toggleRtxVsr()}
-            title="Toggle NVIDIA RTX Video Super Resolution (Shift+R)"
+            title={`${rtxUi.detail} (Shift+R)`}
           >
             <Sparkles size={13} />
-            RTX VSR {rtxVsrActive ? "ON" : "OFF"}
+            {rtxUi.label}
           </button>
 
           <div className="badge-chip" style={{ padding: "6px 12px" }}>
@@ -411,10 +466,15 @@ export const PlayerOverlay: React.FC<Props> = ({
           <h4 style={{ margin: "0 0 10px" }}>Video, RTX VSR &amp; Kai</h4>
 
           <div className="setting-row">
-            <span>NVIDIA RTX VSR</span>
+            <div>
+              <div>NVIDIA RTX VSR</div>
+              <div style={{ fontSize: 11.5, color: rtxUi.cls === "rtx-standby" ? "#fcd34d" : "var(--text-muted)", marginTop: 2 }}>
+                {rtxUi.detail}
+              </div>
+            </div>
             <input
               type="checkbox"
-              checked={rtxVsrActive}
+              checked={rtxVsrActive || rtxVsrPersisted}
               onChange={() => mpvApi.toggleRtxVsr()}
             />
           </div>

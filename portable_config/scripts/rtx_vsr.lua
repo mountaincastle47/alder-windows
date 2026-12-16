@@ -407,6 +407,7 @@ local function remove_vsr_filter(reason)
     state.current_scale_str = nil
     state.last_reason = reason or "Bypassed"
     mp.set_property_bool("user-data/rtx-vsr-active", false)
+    mp.set_property("user-data/rtx-vsr-reason", state.last_reason)
 end
 
 -- Self-healing recovery: if d3d11vpp creation fails and MPV deselects the video track (audio-only black screen),
@@ -553,6 +554,7 @@ local function evaluate_vsr(user_interactive)
     local scale_str = format_scale_ratio(ratio)
     state.last_reason = desc
     engage_vsr_filter(scale_str)
+    mp.set_property("user-data/rtx-vsr-reason", desc or "Active")
 end
 
 -- Toggle handler for script-binding / script-message (Shift+R)
@@ -716,6 +718,7 @@ local function on_start_file()
     state.last_reason = "Loading"
     mp.set_property_bool("user-data/rtx-vsr-persisted-enabled", enabled)
     mp.set_property_bool("user-data/rtx-vsr-active", false)
+    mp.set_property("user-data/rtx-vsr-reason", "")
 
     -- Ensure D3D11 is set before decoder/VO init if RTX VSR is enabled; otherwise ensure clean VF
     if enabled then
@@ -782,5 +785,6 @@ local initial_enabled = read_persisted_state()
 state.user_enabled = initial_enabled
 mp.set_property_bool("user-data/rtx-vsr-persisted-enabled", initial_enabled)
 mp.set_property_bool("user-data/rtx-vsr-active", false)
+mp.set_property("user-data/rtx-vsr-reason", "")
 
 log(string.format("Loaded NVIDIA RTX Video Super Resolution controller (Persisted State: %s)", initial_enabled and "1 (Enabled)" or "0 (Disabled)"))

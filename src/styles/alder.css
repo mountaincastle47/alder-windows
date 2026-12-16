@@ -753,3 +753,8 @@ html.playing-video #root {
   border-color: rgba(118, 185, 0, 0.55);
   color: #b4f046;
 }
+.badge-chip.rtx-standby {
+  background: rgba(251, 191, 36, 0.16);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fcd34d;
+}
