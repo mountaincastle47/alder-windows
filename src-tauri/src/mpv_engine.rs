@@ -5,15 +5,6 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, GetStockObject, BLACK_BRUSH};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, RegisterClassW, SetWindowPos, ShowWindow,
-    HWND_BOTTOM, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNA, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
-    WS_VISIBLE,
-};
 
 #[repr(C)]
 struct MpvEvent {
@@ -153,8 +144,6 @@ struct MpvEventPayload {
 struct MpvInner {
     api: Arc<MpvApi>,
     handle: *mut c_void,
-    child_hwnd: isize,
-    parent_hwnd: isize,
 }
 
 unsafe impl Send for MpvInner {}
@@ -204,60 +193,6 @@ pub fn find_libmpv_dll() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-unsafe extern "system" fn mpv_child_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: windows::Win32::Foundation::WPARAM,
-    lparam: windows::Win32::Foundation::LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
-}
-
-unsafe fn create_mpv_child_hwnd(parent_hwnd: isize) -> Result<isize, String> {
-    let parent = HWND(parent_hwnd as *mut c_void);
-    let mut rc = RECT::default();
-    let _ = GetClientRect(parent, &mut rc);
-    let w = (rc.right - rc.left).max(1);
-    let h = (rc.bottom - rc.top).max(1);
-
-    let class_name: Vec<u16> = "AlderMpvHost\0".encode_utf16().collect();
-    let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
-    let black_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0));
-
-    let wc = WNDCLASSW {
-        lpfnWndProc: Some(mpv_child_wndproc),
-        hInstance: hinstance.into(),
-        lpszClassName: PCWSTR(class_name.as_ptr()),
-        hbrBackground: if black_brush.is_invalid() {
-            windows::Win32::Graphics::Gdi::HBRUSH(GetStockObject(BLACK_BRUSH).0)
-        } else {
-            black_brush
-        },
-        ..Default::default()
-    };
-    RegisterClassW(&wc);
-
-    let child = CreateWindowExW(
-        Default::default(),
-        PCWSTR(class_name.as_ptr()),
-        PCWSTR::null(),
-        WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE,
-        0,
-        0,
-        w,
-        h,
-        parent,
-        None,
-        hinstance,
-        None,
-    )
-    .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
-
-    let _ = SetWindowPos(child, HWND_BOTTOM, 0, 0, w, h, SWP_NOACTIVATE);
-    let _ = ShowWindow(child, SW_HIDE);
-    Ok(child.0 as isize)
-}
-
 impl MpvEngine {
     pub fn new() -> Self {
         let portable = resolve_portable_config();
@@ -286,7 +221,6 @@ impl MpvEngine {
         };
 
         let api = Arc::new(unsafe { MpvApi::load(&dll_path)? });
-        let child_hwnd = unsafe { create_mpv_child_hwnd(parent_hwnd)? };
 
         let handle = unsafe { (api.mpv_create)() };
         if handle.is_null() {
@@ -307,7 +241,7 @@ impl MpvEngine {
         set_opt("input-default-bindings", "yes");
         set_opt("input-vo-keyboard", "yes");
 
-        let mut wid_val: i64 = child_hwnd as i64;
+        let mut wid_val: i64 = parent_hwnd as i64;
         let c_wid = CString::new("wid").unwrap();
         unsafe {
             (api.mpv_set_option)(
@@ -378,8 +312,6 @@ impl MpvEngine {
             *inner = Some(MpvInner {
                 api: api.clone(),
                 handle,
-                child_hwnd,
-                parent_hwnd,
             });
         }
 
@@ -513,36 +445,11 @@ impl MpvEngine {
     }
 
     pub fn resize_child(&self) {
-        let guard = self.inner.lock().unwrap();
-        if let Some(inner) = guard.as_ref() {
-            unsafe {
-                let parent = HWND(inner.parent_hwnd as *mut c_void);
-                let child = HWND(inner.child_hwnd as *mut c_void);
-                let mut rc = RECT::default();
-                let _ = GetClientRect(parent, &mut rc);
-                let w = (rc.right - rc.left).max(1);
-                let h = (rc.bottom - rc.top).max(1);
-                let _ = SetWindowPos(child, HWND_BOTTOM, 0, 0, w, h, SWP_NOACTIVATE);
-            }
-        }
+        // mpv tracks parent_hwnd client bounds automatically when wid == parent_hwnd
     }
 
-    pub fn set_visible(&self, visible: bool) {
-        let guard = self.inner.lock().unwrap();
-        if let Some(inner) = guard.as_ref() {
-            unsafe {
-                let child = HWND(inner.child_hwnd as *mut c_void);
-                let _ = ShowWindow(child, if visible { SW_SHOWNA } else { SW_HIDE });
-                if visible {
-                    let parent = HWND(inner.parent_hwnd as *mut c_void);
-                    let mut rc = RECT::default();
-                    let _ = GetClientRect(parent, &mut rc);
-                    let w = (rc.right - rc.left).max(1);
-                    let h = (rc.bottom - rc.top).max(1);
-                    let _ = SetWindowPos(child, HWND_BOTTOM, 0, 0, w, h, SWP_NOACTIVATE);
-                }
-            }
-        }
+    pub fn set_visible(&self, _visible: bool) {
+        // mpv renders directly to parent_hwnd; WebView2 overlays it via DefaultBackgroundColor={0,0,0,0}
     }
 
     pub fn command(&self, args: &[&str]) -> Result<(), String> {
