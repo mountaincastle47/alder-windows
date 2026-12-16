@@ -26,7 +26,7 @@ Alder for Windows unifies the calm living-room UX of **Alder**, the native Windo
 - **Press Play, It Plays (Auto-Resolver & Failover):** Ranks streams in plain words (*Best picture*, *Balanced*, *Fast start*), prioritizes direct/debrid sources over P2P, and automatically fails over at the exact timestamp if a stream errors or stalls for 12s.
 - **Up to 5 Profiles with PIN Lock:** Each profile has its own Stremio account (QR/code sign-in, email/password, or Guest mode), optional PIN protection, rename support, and optional addon sharing.
 - **Optional P2P Toggle:** Completely disable P2P/torrent sources in **Settings → Playback & Streams** if you only want direct HTTP/Debrid streams.
-- **Native Embedded `libmpv` + NVIDIA RTX VSR:** Hardware-accelerated D3D11 (`vo=gpu-next`, `hwdec=d3d11va`, `rgb10_a2`) with **NVIDIA RTX Video Super Resolution** (`Shift+R` or Settings checkbox), Dolby Vision compatibility guards, and self-healing video recovery.
+- **Native Embedded `libmpv` + NVIDIA RTX VSR:** Hardware-accelerated D3D11 (`vo=gpu-next`, `hwdec=d3d11va`, `rgb10_a2`) with **NVIDIA RTX Video Super Resolution** (`Shift+R` or Settings checkbox), live status pill (`ON`, `N/A (≥ Display)` standby when source resolution meets or exceeds display, and `OFF`), Dolby Vision compatibility guards, and self-healing video recovery.
 - **Anime4K & SVP Interpolation:** Built-in Anime4K GLSL shaders (Off / Fast / HQ), optional VapourSynth SVP 48/60fps motion interpolation, and **Kai / Vivid / Original** visual profiles.
 - **Intelligent Automation:**
   - **Skip Intro / Recap / Credits** via IntroDB + `notify_skip` timeline markers.
@@ -35,10 +35,11 @@ Alder for Windows unifies the calm living-room UX of **Alder**, the native Windo
 - **Rich Discovery & Metadata:**
   - Auto-rotating **Hero Banner** (Featured Catalogs, Anime Schedule, or **Off**).
   - **Discover** page with Films/Series, catalog, genre filters, and pagination.
+  - **Persistent Search & Library Filtering:** Global search preserves query/results with **All / Films / Series** filters, in-series episode search with active season/episode progress indicators, and **My Alder** library search.
   - **Anime Daily Schedule** powered by AniList GraphQL.
   - Optional **TMDB** (cast photos, studios, networks, localized titles) & **MDBList** (Letterboxd, IMDb, Trakt, Rotten Tomatoes) integration with live API key verification—or hide all ratings completely.
 - **Native Windows Desktop Integration:**
-  - **OLED Pure Black** theme (`#000000`) & Auto-Hide Navigation Rail.
+  - **OLED Pure Black** theme (`#000000`), Auto-Hide Navigation Rail, and **Global Fullscreen (`F11`)** across menus and player.
   - **Discord Rich Presence**, **Picture-in-Picture** (`Alt+P`), **System Tray** (Close on Exit toggle), **Pause on Minimize / Lost Focus**, and **Drag & Drop** local videos/subtitles.
 
 ---
@@ -46,7 +47,7 @@ Alder for Windows unifies the calm living-room UX of **Alder**, the native Windo
 ## Download & Install (Windows)
 
 1. Go to the **[Latest Release](https://github.com/mountaincastle47/alder-windows/releases/latest)**.
-2. Download **`Alder_1.0.0_x64-setup.exe`**.
+2. Download **`Alder_<version>_x64-setup.exe`** (e.g., `Alder_1.0.13_x64-setup.exe`).
 3. Run the installer and launch **Alder** from your Start Menu or Desktop shortcut.
 4. Create your profile and sign in with your Stremio account (QR/code or email).
 
@@ -63,6 +64,7 @@ Alder for Windows unifies the calm living-room UX of **Alder**, the native Windo
 | `Up` / `Down` | Volume ±5% |
 | `M` | Mute / Unmute |
 | `F` or Double-click | Toggle Fullscreen |
+| `F11` | Toggle App Fullscreen (works in menus & player) |
 | `Alt+P` | Toggle Picture-in-Picture |
 | `Shift+R` | Toggle NVIDIA RTX VSR |
 | `A` / `V` / `S` | Toggle Audio & Subs / Video / Sources drawer |
