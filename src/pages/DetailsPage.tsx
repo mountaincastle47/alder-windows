@@ -70,29 +70,7 @@ export const DetailsPage: React.FC<Props> = ({
         setSelectedSeason(hasResumeSeason ? resumeSeason! : firstSeason);
       }
     });
-    const displayedEpisodes = useMemo(() => {
-    const q = episodeQuery.trim().toLowerCase();
-    if (!q) return seasonEpisodes;
-    return (detail.videos || []).filter((ep) => {
-      const s = ep.season ?? 1;
-      const n = ep.episode ?? ep.number ?? 1;
-      const code = `s${s}e${n}`;
-      const codePad = `s${String(s).padStart(2, "0")}e${String(n).padStart(2, "0")}`;
-      const text = [
-        ep.title || "",
-        ep.name || "",
-        ep.overview || "",
-        code,
-        codePad,
-        `e${n}`,
-      ]
-        .join(" ")
-        .toLowerCase();
-      return text.includes(q);
-    });
-  }, [episodeQuery, seasonEpisodes, detail.videos]);
-
-  return () => {
+    return () => {
       cancelled = true;
     };
   }, [preview.id, preview.type, addons, resumeSeason]);
@@ -119,29 +97,7 @@ export const DetailsPage: React.FC<Props> = ({
     extractFilmGlow(detail.background || detail.poster).then((g) => {
       if (!cancelled) setGlow(g);
     });
-    const displayedEpisodes = useMemo(() => {
-    const q = episodeQuery.trim().toLowerCase();
-    if (!q) return seasonEpisodes;
-    return (detail.videos || []).filter((ep) => {
-      const s = ep.season ?? 1;
-      const n = ep.episode ?? ep.number ?? 1;
-      const code = `s${s}e${n}`;
-      const codePad = `s${String(s).padStart(2, "0")}e${String(n).padStart(2, "0")}`;
-      const text = [
-        ep.title || "",
-        ep.name || "",
-        ep.overview || "",
-        code,
-        codePad,
-        `e${n}`,
-      ]
-        .join(" ")
-        .toLowerCase();
-      return text.includes(q);
-    });
-  }, [episodeQuery, seasonEpisodes, detail.videos]);
-
-  return () => {
+    return () => {
       cancelled = true;
     };
   }, [detail.id, detail.background, settings.tmdbApiKey, settings.mdblistApiKey, settings.metadataLanguage]);
@@ -155,29 +111,7 @@ export const DetailsPage: React.FC<Props> = ({
   }, [detail.videos]);
 
   const seasonEpisodes = useMemo(() => {
-    const displayedEpisodes = useMemo(() => {
-    const q = episodeQuery.trim().toLowerCase();
-    if (!q) return seasonEpisodes;
-    return (detail.videos || []).filter((ep) => {
-      const s = ep.season ?? 1;
-      const n = ep.episode ?? ep.number ?? 1;
-      const code = `s${s}e${n}`;
-      const codePad = `s${String(s).padStart(2, "0")}e${String(n).padStart(2, "0")}`;
-      const text = [
-        ep.title || "",
-        ep.name || "",
-        ep.overview || "",
-        code,
-        codePad,
-        `e${n}`,
-      ]
-        .join(" ")
-        .toLowerCase();
-      return text.includes(q);
-    });
-  }, [episodeQuery, seasonEpisodes, detail.videos]);
-
-  return (detail.videos || []).filter((v) => (v.season ?? 1) === selectedSeason);
+    return (detail.videos || []).filter((v) => (v.season ?? 1) === selectedSeason);
   }, [detail.videos, selectedSeason]);
 
   const displayTitle = enriched?.localizedTitle || detail.name;
@@ -433,29 +367,7 @@ export const DetailsPage: React.FC<Props> = ({
                   (epSeason < resumeSeason ||
                     (epSeason === resumeSeason && epNum < resumeEpisode));
 
-                const displayedEpisodes = useMemo(() => {
-    const q = episodeQuery.trim().toLowerCase();
-    if (!q) return seasonEpisodes;
-    return (detail.videos || []).filter((ep) => {
-      const s = ep.season ?? 1;
-      const n = ep.episode ?? ep.number ?? 1;
-      const code = `s${s}e${n}`;
-      const codePad = `s${String(s).padStart(2, "0")}e${String(n).padStart(2, "0")}`;
-      const text = [
-        ep.title || "",
-        ep.name || "",
-        ep.overview || "",
-        code,
-        codePad,
-        `e${n}`,
-      ]
-        .join(" ")
-        .toLowerCase();
-      return text.includes(q);
-    });
-  }, [episodeQuery, seasonEpisodes, detail.videos]);
-
-  return (
+                return (
                   <div
                     key={ep.id}
                     style={{
