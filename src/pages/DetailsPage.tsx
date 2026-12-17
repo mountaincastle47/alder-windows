@@ -370,6 +370,7 @@ export const DetailsPage: React.FC<Props> = ({
                 return (
                   <div
                     key={ep.id}
+                    className="episode-card"
                     style={{
                       background: isCurrent ? "rgba(255, 255, 255, 0.08)" : "var(--bg-card)",
                       border: isCurrent
@@ -391,6 +392,8 @@ export const DetailsPage: React.FC<Props> = ({
                         <img
                           src={ep.thumbnail}
                           alt={ep.title || ep.name}
+                          loading="lazy"
+                          decoding="async"
                           style={{
                             width: "100%",
                             height: 150,
@@ -486,7 +489,7 @@ export const DetailsPage: React.FC<Props> = ({
                         }}
                       >
                         {c.photo && (
-                          <img src={c.photo} alt={c.name} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                          <img src={c.photo} alt={c.name} loading="lazy" decoding="async" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                         )}
                       </div>
                       <div style={{ fontSize: 13, fontWeight: 500 }}>{c.name}</div>

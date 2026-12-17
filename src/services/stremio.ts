@@ -1,5 +1,10 @@
+import { TtlCache } from "./cache";
 import { fetchJson } from "./http";
 import type { MetaDetail, MetaPreview, RawStream, StremioAddon, VideoEpisode } from "./types";
+
+const catalogCache = new TtlCache<MetaPreview[]>(5 * 60_000, 120);
+const metaCache = new TtlCache<MetaDetail | null>(10 * 60_000, 150);
+const streamCache = new TtlCache<Array<{ addonName: string; stream: RawStream }>>(2 * 60_000, 80);
 
 const STREMIO_API = "https://api.strem.io/api/";
 const STREMIO_LINK = "https://link.stremio.com/api/v2/";
@@ -173,9 +178,17 @@ export async function fetchCatalog(
     );
     extraStr = `/${parts.join("&")}`;
   }
-  const url = `${base}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(id)}${extraStr}.json`;
-  const json = await fetchJson<{ metas?: MetaPreview[] }>(url, { timeoutMs: 8000 });
-  return json.metas ?? [];
+  const cacheKey = `${addon.transportUrl}|${type}|${id}|${extraStr}`;
+  return catalogCache.getOrFetch(
+    cacheKey,
+    async () => {
+      const url = `${base}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(id)}${extraStr}.json`;
+      const json = await fetchJson<{ metas?: MetaPreview[] }>(url, { timeoutMs: 8000 });
+      return json.metas ?? [];
+    },
+    undefined,
+    (items) => items.length > 0
+  );
 }
 
 export async function fetchMeta(
@@ -185,18 +198,26 @@ export async function fetchMeta(
 ): Promise<MetaDetail | null> {
   const candidates = addons.filter((a) => addonSupportsResource(a, "meta", type, id));
   const list = candidates.length > 0 ? candidates : [DEFAULT_CINEMETA_ADDON];
-  for (const addon of list) {
-    try {
-      const url = `${addonBase(addon.transportUrl)}/meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
-      const json = await fetchJson<{ meta?: MetaDetail }>(url, { timeoutMs: 7000 });
-      if (json.meta && json.meta.name) {
-        return json.meta;
+  const cacheKey = `${type}|${id}|${list.map((a) => a.transportUrl).join(",")}`;
+  return metaCache.getOrFetch(
+    cacheKey,
+    async () => {
+      for (const addon of list) {
+        try {
+          const url = `${addonBase(addon.transportUrl)}/meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
+          const json = await fetchJson<{ meta?: MetaDetail }>(url, { timeoutMs: 7000 });
+          if (json.meta && json.meta.name) {
+            return json.meta;
+          }
+        } catch {
+          // try next meta addon
+        }
       }
-    } catch {
-      // try next meta addon
-    }
-  }
-  return null;
+      return null;
+    },
+    undefined,
+    (meta) => meta !== null
+  );
 }
 
 export async function fetchStreams(
@@ -205,21 +226,29 @@ export async function fetchStreams(
   id: string
 ): Promise<Array<{ addonName: string; stream: RawStream }>> {
   const streamAddons = addons.filter((a) => addonSupportsResource(a, "stream", type, id));
-  const results = await Promise.allSettled(
-    streamAddons.map(async (addon) => {
-      const url = `${addonBase(addon.transportUrl)}/stream/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
-      const json = await fetchJson<{ streams?: RawStream[] }>(url, { timeoutMs: 12000 });
-      return (json.streams ?? []).map((stream) => ({
-        addonName: addon.manifest.name,
-        stream,
-      }));
-    })
+  const cacheKey = `${type}|${id}|${streamAddons.map((a) => a.transportUrl).join(",")}`;
+  return streamCache.getOrFetch(
+    cacheKey,
+    async () => {
+      const results = await Promise.allSettled(
+        streamAddons.map(async (addon) => {
+          const url = `${addonBase(addon.transportUrl)}/stream/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
+          const json = await fetchJson<{ streams?: RawStream[] }>(url, { timeoutMs: 8000 });
+          return (json.streams ?? []).map((stream) => ({
+            addonName: addon.manifest.name,
+            stream,
+          }));
+        })
+      );
+      const out: Array<{ addonName: string; stream: RawStream }> = [];
+      for (const r of results) {
+        if (r.status === "fulfilled") out.push(...r.value);
+      }
+      return out;
+    },
+    undefined,
+    (streams) => streams.length > 0
   );
-  const out: Array<{ addonName: string; stream: RawStream }> = [];
-  for (const r of results) {
-    if (r.status === "fulfilled") out.push(...r.value);
-  }
-  return out;
 }
 
 export function normalizeLibraryTimeSec(

@@ -1,6 +1,6 @@
 [package]
 name = "alder-windows"
-version = "1.0.0"
+version = "1.0.14"
 description = "Alder for Windows — Stremio for the living room & desktop with RTX VSR, Anime4K, and Stremio-Kai automation"
 authors = ["alder-windows"]
 edition = "2021"
@@ -37,3 +37,10 @@ features = [
   "Win32_System_LibraryLoader",
   "Win32_UI_WindowsAndMessaging",
 ]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

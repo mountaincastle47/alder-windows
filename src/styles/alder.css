@@ -398,6 +398,11 @@ html.playing-video #root {
   display: block;
 }
 
+.episode-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+
 .poster-progress {
   position: absolute;
   left: 0;

@@ -79,6 +79,7 @@ export const HomePage: React.FC<Props> = ({
               className="hero-backdrop"
               src={currentHero.background || currentHero.poster}
               alt={currentHero.name}
+              decoding="async"
             />
           )}
           <div className="hero-glow" />
@@ -88,7 +89,7 @@ export const HomePage: React.FC<Props> = ({
               {heading || "Featured Tonight"}
             </div>
             {currentHero.logo ? (
-              <img className="hero-logo" src={currentHero.logo} alt={currentHero.name} />
+              <img className="hero-logo" src={currentHero.logo} alt={currentHero.name} decoding="async" />
             ) : (
               <h1 className="hero-title">{currentHero.name}</h1>
             )}

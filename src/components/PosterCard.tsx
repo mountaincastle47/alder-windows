@@ -9,7 +9,7 @@ interface Props {
   onPlay: (item: MetaPreview) => void;
 }
 
-export const PosterCard: React.FC<Props> = ({ item, hideRatings, onOpen, onPlay }) => {
+export const PosterCard: React.FC<Props> = React.memo(({ item, hideRatings, onOpen, onPlay }) => {
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const progressPct =
     item._progress && item._progress.duration > 0
@@ -30,7 +30,7 @@ export const PosterCard: React.FC<Props> = ({ item, hideRatings, onOpen, onPlay 
     >
       <div className="poster-img-wrap">
         {item.poster ? (
-          <img src={item.poster} alt={item.name} loading="lazy" />
+          <img src={item.poster} alt={item.name} loading="lazy" decoding="async" />
         ) : (
           <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>{item.name}</div>
         )}
@@ -93,4 +93,4 @@ export const PosterCard: React.FC<Props> = ({ item, hideRatings, onOpen, onPlay 
       )}
     </div>
   );
-};
+});

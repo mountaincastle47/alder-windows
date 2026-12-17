@@ -177,66 +177,20 @@ export const App: React.FC = () => {
     setSearchState({ query: "", results: [], typeFilter: "all" });
   }, [activeProfile?.id]);
 
-  // Load addons, catalogs, and library when profile activates
+  // Load addons, catalogs, library, and anime schedule in parallel when profile activates
   useEffect(() => {
     if (!activeProfile) return;
     let cancelled = false;
     setLoadingCatalogs(true);
+    desktopApi.setDiscordActivity("Browsing Alder", activeProfile.name);
 
-    (async () => {
+    // 1. Library & Continue Watching (starts immediately so Continue Watching renders first)
+    const loadLibraryTask = (async () => {
       try {
-        let userAddons = await getAddons(activeProfile.authKey);
-        if (userAddons.length === 0) userAddons = [DEFAULT_CINEMETA_ADDON];
-
-        // Family addon sharing: merge shareable stream addons from other profiles
-        const otherSharers = profiles.filter(
-          (p) => p.id !== activeProfile.id && p.shareStreams && p.authKey
-        );
-        for (const sharer of otherSharers) {
-          try {
-            const theirAddons = await getAddons(sharer.authKey);
-            for (const a of theirAddons) {
-              if (!a.flags?.official && !userAddons.some((u) => u.transportUrl === a.transportUrl)) {
-                userAddons.push(a);
-              }
-            }
-          } catch {
-            // ignore
-          }
-        }
-
-        if (cancelled) return;
-        setAddons(userAddons);
-
-        // Fetch catalog rails (first 6 catalogs)
-        const catTargets = userAddons
-          .flatMap((addon) =>
-            (addon.manifest.catalogs || [])
-              .filter((c) => !c.extra?.some((e) => e.isRequired))
-              .map((c) => ({ addon, c }))
-          )
-          .slice(0, 6);
-
-        const loadedRails = await Promise.all(
-          catTargets.map(async ({ addon, c }) => {
-            try {
-              const items = await fetchCatalog(addon, c.type, c.id);
-              return {
-                title: c.name || `${addon.manifest.name} · ${c.type}`,
-                items: items.slice(0, 24),
-              };
-            } catch {
-              return { title: c.name || addon.manifest.name, items: [] };
-            }
-          })
-        );
-        if (!cancelled) {
-          setRails(loadedRails.filter((r) => r.items.length > 0));
-        }
-
-        // Load Stremio Library & Continue Watching (ms-accurate, includes temp: true items)
         if (activeProfile.authKey) {
           const libRaw = await getLibrary(activeProfile.authKey);
+          if (cancelled) return;
+
           const rawMap = new Map<string, any>();
           for (const x of libRaw) {
             if (x?._id) rawMap.set(x._id, x);
@@ -290,25 +244,82 @@ export const App: React.FC = () => {
           }
         } else {
           // Guest profile local persistence
-          try {
-            const rawGuest = localStorage.getItem(`alder_guest_lib_${activeProfile.id}`);
-            const guestItems: MetaPreview[] = rawGuest ? JSON.parse(rawGuest) : [];
-            if (!cancelled) {
-              setLibraryItems(guestItems);
-              setContinueWatching(
-                guestItems.filter(
-                  (m) =>
-                    m._progress &&
-                    m._progress.timeOffset / m._progress.duration < 0.92
-                )
-              );
+          const rawGuest = localStorage.getItem(`alder_guest_lib_${activeProfile.id}`);
+          const guestItems: MetaPreview[] = rawGuest ? JSON.parse(rawGuest) : [];
+          if (!cancelled) {
+            setLibraryItems(guestItems);
+            setContinueWatching(
+              guestItems.filter(
+                (m) =>
+                  m._progress &&
+                  m._progress.timeOffset / m._progress.duration < 0.92
+              )
+            );
+          }
+        }
+      } catch {
+        // ignore library load errors on startup
+      }
+    })();
+
+    // 2. Addons + Shared Addons (parallel) + Catalog Rails
+    const loadCatalogsTask = (async () => {
+      try {
+        const otherSharers = profiles.filter(
+          (p) => p.id !== activeProfile.id && p.shareStreams && p.authKey
+        );
+        const [primaryAddons, sharedResults] = await Promise.all([
+          getAddons(activeProfile.authKey),
+          Promise.allSettled(otherSharers.map((sharer) => getAddons(sharer.authKey))),
+        ]);
+
+        let userAddons = primaryAddons.length > 0 ? [...primaryAddons] : [DEFAULT_CINEMETA_ADDON];
+        for (const res of sharedResults) {
+          if (res.status !== "fulfilled") continue;
+          for (const a of res.value) {
+            if (!a.flags?.official && !userAddons.some((u) => u.transportUrl === a.transportUrl)) {
+              userAddons.push(a);
             }
-          } catch {
-            // ignore
           }
         }
 
-        // Anime Schedule (AniList GraphQL primary + Season airing rail)
+        if (cancelled) return;
+        setAddons(userAddons);
+
+        const catTargets = userAddons
+          .flatMap((addon) =>
+            (addon.manifest.catalogs || [])
+              .filter((c) => !c.extra?.some((e) => e.isRequired))
+              .map((c) => ({ addon, c }))
+          )
+          .slice(0, 6);
+
+        const loadedRails = await Promise.all(
+          catTargets.map(async ({ addon, c }) => {
+            try {
+              const items = await fetchCatalog(addon, c.type, c.id);
+              return {
+                title: c.name || `${addon.manifest.name} · ${c.type}`,
+                items: items.slice(0, 24),
+              };
+            } catch {
+              return { title: c.name || addon.manifest.name, items: [] };
+            }
+          })
+        );
+        if (!cancelled) {
+          setRails(loadedRails.filter((r) => r.items.length > 0));
+        }
+      } catch {
+        // ignore catalog errors
+      } finally {
+        if (!cancelled) setLoadingCatalogs(false);
+      }
+    })();
+
+    // 3. Anime Schedule (AniList GraphQL primary + Season airing rail)
+    const loadAnimeTask = (async () => {
+      try {
         const [sched, season] = await Promise.all([
           fetchAnimeScheduleToday(),
           fetchAnimeAiringSeason(),
@@ -319,12 +330,12 @@ export const App: React.FC = () => {
           if (season.length > 0) nextAnimeRails.push({ title: "Popular Airing This Season", items: season });
           setAnimeRails(nextAnimeRails);
         }
-
-        desktopApi.setDiscordActivity("Browsing Alder", activeProfile.name);
-      } finally {
-        if (!cancelled) setLoadingCatalogs(false);
+      } catch {
+        // ignore
       }
     })();
+
+    void Promise.allSettled([loadLibraryTask, loadCatalogsTask, loadAnimeTask]);
 
     return () => {
       cancelled = true;

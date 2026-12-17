@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { TtlCache } from "./cache";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
 import { findActiveSkippableMarker, mergeTimelineMarkers } from "./timelineMarkers";
 import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
@@ -177,5 +178,46 @@ describe("Episode Progression", () => {
     expect(put.state.timeOffset).toBe(200_000);
     expect(put.state.duration).toBe(1_337_000);
     expect(put.state.video_id).toBe("tt0121955:23:9");
+  });
+});
+
+describe("TtlCache", () => {
+  it("handles hits, misses, TTL expiry, bounded eviction, and in-flight dedupe", async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new TtlCache<number>(1000, 2);
+      expect(cache.get("a")).toBeUndefined();
+
+      cache.set("a", 1);
+      expect(cache.get("a")).toBe(1);
+
+      // TTL expiry
+      vi.advanceTimersByTime(1001);
+      expect(cache.get("a")).toBeUndefined();
+
+      // Bounded max-entries eviction (maxEntries = 2)
+      cache.set("k1", 10);
+      cache.set("k2", 20);
+      cache.set("k3", 30);
+      expect(cache.get("k1")).toBeUndefined();
+      expect(cache.get("k2")).toBe(20);
+      expect(cache.get("k3")).toBe(30);
+
+      // In-flight deduplication
+      let calls = 0;
+      const fetcher = async () => {
+        calls += 1;
+        return 42;
+      };
+      const [r1, r2, r3] = await Promise.all([
+        cache.getOrFetch("shared", fetcher),
+        cache.getOrFetch("shared", fetcher),
+        cache.getOrFetch("shared", fetcher),
+      ]);
+      expect(calls).toBe(1);
+      expect([r1, r2, r3]).toEqual([42, 42, 42]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

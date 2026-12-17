@@ -4,6 +4,7 @@ use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 
 #[repr(C)]
@@ -320,6 +321,8 @@ impl MpvEngine {
         let handle_usize = handle as usize;
         std::thread::spawn(move || {
             let h = handle_usize as *mut c_void;
+            let mut last_time_pos: Option<(Instant, f64)> = None;
+            let mut last_cache_pct: Option<i64> = None;
             loop {
                 let ev = unsafe { (api.mpv_wait_event)(h, 0.25) };
                 if ev.is_null() {
@@ -330,6 +333,8 @@ impl MpvEngine {
                     0 => continue, // MPV_EVENT_NONE
                     MPV_EVENT_SHUTDOWN => break,
                     MPV_EVENT_START_FILE => {
+                        last_time_pos = None;
+                        last_cache_pct = None;
                         let _ = app.emit(
                             "mpv:event",
                             MpvEventPayload {
@@ -360,6 +365,8 @@ impl MpvEngine {
                         );
                     }
                     MPV_EVENT_IDLE => {
+                        last_time_pos = None;
+                        last_cache_pct = None;
                         let _ = app.emit(
                             "mpv:event",
                             MpvEventPayload {
@@ -370,6 +377,8 @@ impl MpvEngine {
                         );
                     }
                     MPV_EVENT_END_FILE => {
+                        last_time_pos = None;
+                        last_cache_pct = None;
                         let (reason, error) = if !ev_ref.data.is_null() {
                             let ef = unsafe { &*(ev_ref.data as *const MpvEventEndFile) };
                             let err = if ef.error < 0 {
@@ -405,10 +414,24 @@ impl MpvEngine {
                             match prop.format {
                                 MPV_FORMAT_DOUBLE => {
                                     let v = unsafe { *(prop.data as *const c_double) };
+                                    if name == "time-pos" {
+                                        if let Some((t, prev)) = last_time_pos {
+                                            if t.elapsed().as_millis() < 250 && (v - prev).abs() < 1.0 {
+                                                continue;
+                                            }
+                                        }
+                                        last_time_pos = Some((Instant::now(), v));
+                                    }
                                     serde_json::json!(v)
                                 }
                                 MPV_FORMAT_INT64 => {
                                     let v = unsafe { *(prop.data as *const i64) };
+                                    if name == "cache-buffering-state" {
+                                        if last_cache_pct == Some(v) {
+                                            continue;
+                                        }
+                                        last_cache_pct = Some(v);
+                                    }
                                     serde_json::json!(v)
                                 }
                                 MPV_FORMAT_FLAG => {
