@@ -41,6 +41,8 @@ export function defaultSettings(): ProfileSettings {
     subScale: 1.0,
     subColor: "#FFFFFF",
     autoSkipIntro: false,
+    autoSkipBinge: true,
+    autoSkipMode: "verified_only",
     showSkipNotifications: true,
     streamingServerUrl: "http://127.0.0.1:11470",
     firstRunDone: false,

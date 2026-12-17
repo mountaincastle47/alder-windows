@@ -1,5 +1,6 @@
 export type StreamPreference = "best_picture" | "balanced" | "fast_start";
 export type StreamSortOrder = "quality_size" | "size_quality" | "quality_smallest" | "addon_order";
+export type AutoSkipMode = "verified_only" | "verified_and_auto";
 export type RatingsDisplay = "off" | "imdb" | "letterboxd" | "both" | "all";
 export type Anime4KPreset = "off" | "fast" | "hq";
 export type VisualProfile = "kai" | "vivid" | "original";
@@ -31,6 +32,8 @@ export interface ProfileSettings {
   subScale?: number;
   subColor?: string;
   autoSkipIntro?: boolean;
+  autoSkipBinge?: boolean;
+  autoSkipMode?: AutoSkipMode;
   showSkipNotifications?: boolean;
   streamingServerUrl: string;
   firstRunDone: boolean;

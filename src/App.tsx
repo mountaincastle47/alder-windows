@@ -67,6 +67,7 @@ interface PlaybackSession {
   currentIdx: number;
   attempts: number;
   startSecs: number;
+  isBinge?: boolean;
 }
 
 export const App: React.FC = () => {
@@ -371,18 +372,20 @@ export const App: React.FC = () => {
   }, [activeProfile?.id]);
 
   // Apply profile settings to mpv
-  const applySettingsToMpv = useCallback((s: ProfileSettings) => {
+  const applySettingsToMpv = useCallback((s: ProfileSettings, isBinge = false) => {
     mpvApi.setProperty("alang", s.audioLangs);
     mpvApi.setProperty("slang", s.subLangs);
     mpvApi.setProperty("sub-pos", String(s.subPos ?? 92));
     mpvApi.setProperty("sub-scale", String(s.subScale ?? 1.0));
     mpvApi.setProperty("sub-color", s.subColor || "#FFFFFF");
     desktopApi.writeSmartTrackPrefs(s.audioLangs, s.subLangs, s.rejectSubWords);
+    const effectiveAutoSkip = Boolean(s.autoSkipIntro) || (s.autoSkipBinge !== false && isBinge);
     mpvApi.command([
       "script-message",
       "notify-skip-config",
       JSON.stringify({
-        auto_skip: Boolean(s.autoSkipIntro),
+        auto_skip: effectiveAutoSkip,
+        auto_skip_mode: s.autoSkipMode ?? "verified_only",
         show_notification: s.showSkipNotifications !== false,
       }),
     ]);
@@ -452,7 +455,7 @@ export const App: React.FC = () => {
       }, FAILOVER_STALL_MS);
 
       await mpvApi.load(target.url, resumeSecs, updated.title, target.headers);
-      if (activeProfile) applySettingsToMpv(activeProfile.settings);
+      if (activeProfile) applySettingsToMpv(activeProfile.settings, Boolean(updated.isBinge));
       const parsedMeta = parseVideoId(updated.videoId);
       mpvApi.command([
         "script-message",
@@ -474,7 +477,7 @@ export const App: React.FC = () => {
 
   // Press Play, It Plays (Alder)
   const playItem = useCallback(
-    async (item: MetaPreview, videoId?: string, episodeLabel?: string) => {
+    async (item: MetaPreview, videoId?: string, episodeLabel?: string, isBinge = false) => {
       if (!activeProfile) return;
       const targetId = videoId || item._progress?.videoId || item.id;
       const resumeSecs = computeSafeResumeSecs(item._progress, targetId);
@@ -542,6 +545,7 @@ export const App: React.FC = () => {
         currentIdx: 0,
         attempts: 0,
         startSecs: resumeSecs,
+        isBinge,
       };
       await startStreamAt(newSess, 0, resumeSecs);
 
@@ -708,7 +712,7 @@ export const App: React.FC = () => {
           const label = `S${nextEp.season ?? 1} · E${nextEp.episode ?? nextEp.number ?? 1}${
             nextEp.title || nextEp.name ? ` — ${nextEp.title || nextEp.name}` : ""
           }`;
-          await playItem({ ...cur.item, _progress: undefined }, nextEp.id, label);
+          await playItem({ ...cur.item, _progress: undefined }, nextEp.id, label, true);
           return;
         }
       } catch {
@@ -1199,7 +1203,7 @@ export const App: React.FC = () => {
                     return;
                   }
                   const label = `S${nextEp.season ?? 1}E${nextEp.episode ?? nextEp.number ?? 1} · ${nextEp.title || nextEp.name || ""}`;
-                  await playItem({ ...session.item, _progress: undefined }, nextEp.id, label);
+                  await playItem({ ...session.item, _progress: undefined }, nextEp.id, label, true);
                 }
               : undefined
           }

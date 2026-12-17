@@ -1,5 +1,5 @@
 import { fetchJson } from "./http";
-import type { TimelineMarker } from "./types";
+import type { AutoSkipMode, TimelineMarker } from "./types";
 
 export interface IntroSegment {
   label: string;
@@ -109,6 +109,19 @@ export function mergeTimelineMarkers(
   }
 
   return result;
+}
+
+export function shouldAutoSkipIntro(opts: {
+  alwaysSkip?: boolean;
+  bingeSkip?: boolean;
+  isBinge?: boolean;
+  mode?: AutoSkipMode;
+  hasVerifiedIntro: boolean;
+}): "verified" | "auto" | "none" {
+  const active = Boolean(opts.alwaysSkip) || (opts.bingeSkip !== false && Boolean(opts.isBinge));
+  if (!active) return "none";
+  if (opts.hasVerifiedIntro) return "verified";
+  return opts.mode === "verified_and_auto" ? "auto" : "none";
 }
 
 export function findActiveSkippableMarker(

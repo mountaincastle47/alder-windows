@@ -486,6 +486,16 @@ local function on_time_change(_, time)
     if state.skip_state.mode ~= "none" then
         filter_engine.update_notification_filters_state()
         check_skippable_chapter_notifications(time)
+        if config.opts.auto_skip and content.is_series() and not state.skip_state.intro_skipped and not state.skip_state.silence_active then
+            if not skip_executor.check_auto_skip() and config.opts.auto_skip_mode == "verified_and_auto" then
+                local duration = mp.get_property_native("duration") or 0
+                local has_high = state.chapter_cache.has_high_confidence or (state.chapter_cache.introdb_segments ~= nil)
+                if not has_high and not state.skip_state.auto_fallback_triggered and duration > 180 and time and time >= 3 and time <= 20 then
+                    state.skip_state.auto_fallback_triggered = true
+                    filter_engine.start_silence_skip()
+                end
+            end
+        end
     end
 end
 
@@ -543,6 +553,7 @@ end
 
 -- Register MPV events
 mp.register_event("start-file", function()
+    state.skip_state.auto_fallback_triggered = false
     filter_engine.stop_silence_skip()
     app_utils.set_speed(config.CONSTANTS.NORMAL_SPEED)
     app_utils.set_mute(false)
@@ -627,6 +638,10 @@ mp.register_script_message("notify-skip-config", function(json)
     local changed = false
     if data.auto_skip ~= nil and config.opts.auto_skip ~= data.auto_skip then
         config.opts.auto_skip = data.auto_skip
+        changed = true
+    end
+    if data.auto_skip_mode ~= nil and config.opts.auto_skip_mode ~= data.auto_skip_mode then
+        config.opts.auto_skip_mode = data.auto_skip_mode
         changed = true
     end
     if data.show_notification ~= nil and config.opts.show_notification ~= data.show_notification then

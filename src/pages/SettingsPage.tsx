@@ -7,6 +7,7 @@ import { checkForUpdate, CURRENT_VERSION, type UpdateCheckResult } from "../serv
 import type {
   Anime4KPreset,
   AudioPreset,
+  AutoSkipMode,
   Profile,
   ProfileSettings,
   RatingsDisplay,
@@ -303,9 +304,23 @@ export const SettingsPage: React.FC<Props> = ({
 
           <div className="setting-row">
             <div>
-              <div style={{ fontWeight: 600 }}>Auto-Skip Detected Intros / Outros</div>
+              <div style={{ fontWeight: 600 }}>Auto-Skip Intros When Binge-Watching</div>
               <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-                Automatically skip high-confidence IntroDB / chapter intros without pressing Tab
+                Netflix-style: automatically skip intros when advancing to the next episode
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.autoSkipBinge !== false}
+              onChange={(e) => onUpdateSettings({ autoSkipBinge: e.target.checked })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Always Auto-Skip Intros</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Automatically skip intros even on the first episode you start
               </div>
             </div>
             <input
@@ -319,11 +334,41 @@ export const SettingsPage: React.FC<Props> = ({
                   "notify-skip-config",
                   JSON.stringify({
                     auto_skip: next,
+                    auto_skip_mode: s.autoSkipMode ?? "verified_only",
                     show_notification: s.showSkipNotifications !== false,
                   }),
                 ]);
               }}
             />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Auto-Skip Source</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Choose verified IntroDB/chapters only, or also use automatic intro detection
+              </div>
+            </div>
+            <select
+              className="select-field"
+              value={s.autoSkipMode ?? "verified_only"}
+              onChange={(e) => {
+                const mode = e.target.value as AutoSkipMode;
+                onUpdateSettings({ autoSkipMode: mode });
+                mpvApi.command([
+                  "script-message",
+                  "notify-skip-config",
+                  JSON.stringify({
+                    auto_skip: Boolean(s.autoSkipIntro),
+                    auto_skip_mode: mode,
+                    show_notification: s.showSkipNotifications !== false,
+                  }),
+                ]);
+              }}
+            >
+              <option value="verified_only">Verified Intros Only (IntroDB &amp; Chapters)</option>
+              <option value="verified_and_auto">Verified + Automatic Detection</option>
+            </select>
           </div>
 
           <div className="setting-row">
@@ -344,6 +389,7 @@ export const SettingsPage: React.FC<Props> = ({
                   "notify-skip-config",
                   JSON.stringify({
                     auto_skip: Boolean(s.autoSkipIntro),
+                    auto_skip_mode: s.autoSkipMode ?? "verified_only",
                     show_notification: next,
                   }),
                 ]);

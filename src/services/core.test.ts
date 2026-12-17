@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TtlCache } from "./cache";
 import { compareSemver } from "./updater";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
-import { findActiveSkippableMarker, mergeTimelineMarkers } from "./timelineMarkers";
+import { findActiveSkippableMarker, mergeTimelineMarkers, shouldAutoSkipIntro } from "./timelineMarkers";
 import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
 import {
   buildStremioLibraryPutItem,
@@ -401,5 +401,19 @@ describe("Stream Picking Accuracy & Customizable Sort Order", () => {
       sortOrder: "addon_order",
     });
     expect(addonOrder[0].url).toBe("https://debrid/cached-1080p-small");
+  });
+});
+
+describe("Binge & Verified/Auto Intro Skip Policy", () => {
+  it("skips on binge episodes when bingeSkip is enabled, but not on first episode unless alwaysSkip is true", () => {
+    expect(shouldAutoSkipIntro({ alwaysSkip: false, bingeSkip: true, isBinge: false, mode: "verified_only", hasVerifiedIntro: true })).toBe("none");
+    expect(shouldAutoSkipIntro({ alwaysSkip: false, bingeSkip: true, isBinge: true, mode: "verified_only", hasVerifiedIntro: true })).toBe("verified");
+    expect(shouldAutoSkipIntro({ alwaysSkip: true, bingeSkip: false, isBinge: false, mode: "verified_only", hasVerifiedIntro: true })).toBe("verified");
+  });
+
+  it("uses automatic fallback only when mode is verified_and_auto and no verified intro exists", () => {
+    expect(shouldAutoSkipIntro({ alwaysSkip: false, bingeSkip: true, isBinge: true, mode: "verified_only", hasVerifiedIntro: false })).toBe("none");
+    expect(shouldAutoSkipIntro({ alwaysSkip: false, bingeSkip: true, isBinge: true, mode: "verified_and_auto", hasVerifiedIntro: false })).toBe("auto");
+    expect(shouldAutoSkipIntro({ alwaysSkip: true, bingeSkip: false, isBinge: false, mode: "verified_and_auto", hasVerifiedIntro: true })).toBe("verified");
   });
 });

@@ -212,20 +212,23 @@ end
 --                          AUTO-SKIP                                         --
 --============================================================================--
 
--- Check for auto-skip on chapter entry (only for high confidence chapters)
+-- Check for auto-skip on chapter entry or active virtual IntroDB segment
 function M.check_auto_skip()
     if not config.opts.auto_skip then return end
     
+    local current_time = utils.get_time()
     local current_chapter_idx = mp.get_property_native("chapter")
     local skip_chapters = state.chapter_cache.skippable_chapters or {}
     
     for _, chapter in ipairs(skip_chapters) do
-        if current_chapter_idx ~= nil and chapter.index == current_chapter_idx + 1 then
-            -- Only auto-skip high confidence (pattern matched) chapters
+        local is_virtual_active = chapter.is_virtual and current_time >= chapter.time and chapter.chapter_end and current_time < (chapter.chapter_end - 1)
+        local is_physical_active = (not chapter.is_virtual) and current_chapter_idx ~= nil and chapter.index == current_chapter_idx + 1
+        if is_virtual_active or is_physical_active then
+            -- Only auto-skip high confidence (pattern matched / IntroDB) chapters
             if chapter.confidence == "high" then
                 mp.msg.info("Auto-skipping high-confidence chapter: " .. (chapter.title or "untitled"))
                 
-                if chapter.category == "opening" then
+                if chapter.category == "opening" or chapter.category == "recap" then
                     state.skip_state.intro_skipped = true
                 end
                 
@@ -235,10 +238,11 @@ function M.check_auto_skip()
                 else
                     M.skip_to_chapter_end(chapter.index)
                 end
-                return
+                return true
             end
         end
     end
+    return false
 end
 
 return M

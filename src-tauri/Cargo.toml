@@ -1,6 +1,6 @@
 [package]
 name = "alder-windows"
-version = "1.0.19"
+version = "1.0.20"
 description = "Alder for Windows — Stremio for the living room & desktop with RTX VSR, Anime4K, and Stremio-Kai automation"
 authors = ["alder-windows"]
 edition = "2021"

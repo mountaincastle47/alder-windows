@@ -11,6 +11,7 @@ local M = {}
 -- User-configurable options
 M.opts = {
     auto_skip = false,
+    auto_skip_mode = "verified_only",
     skip_categories = "opening;ending;preview;recap;logo",
     -- Unified filter args (used for both notification and exit detection)
     blackdetect_args = "d=0.5:pic_th=0.98:pix_th=0.05",
