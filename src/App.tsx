@@ -112,6 +112,8 @@ export const App: React.FC = () => {
   const [rtxVsrActive, setRtxVsrActive] = useState(false);
   const [rtxVsrPersisted, setRtxVsrPersisted] = useState(false);
   const [rtxVsrReason, setRtxVsrReason] = useState("");
+  const [notifySkipText, setNotifySkipText] = useState("");
+  const [notifySkipHint, setNotifySkipHint] = useState("");
   const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
   const [lowerQualityOffer, setLowerQualityOffer] = useState<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -377,6 +379,8 @@ export const App: React.FC = () => {
       if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
       setFailoverBanner(banner || null);
       setLowerQualityOffer(null);
+      setNotifySkipText("");
+      setNotifySkipHint("");
       bufferCountRef.current = 0;
 
       const updated: PlaybackSession = {
@@ -408,6 +412,17 @@ export const App: React.FC = () => {
 
       await mpvApi.load(target.url, resumeSecs, updated.title, target.headers);
       if (activeProfile) applySettingsToMpv(activeProfile.settings);
+      const parsedMeta = parseVideoId(updated.videoId);
+      mpvApi.command([
+        "script-message",
+        "content-metadata",
+        JSON.stringify({
+          content_type: updated.item.type === "series" ? "series" : "movie",
+          imdb_id: updated.item.id,
+          season: parsedMeta.season,
+          episode: parsedMeta.episode,
+        }),
+      ]);
       desktopApi.setDiscordActivity(
         updated.title,
         updated.subtitle || `${target.quality} · Alder`
@@ -459,6 +474,20 @@ export const App: React.FC = () => {
       const episode = parts.length >= 3 ? parseInt(parts[2], 10) : undefined;
       fetchIntroDbSegments(item.id, season, episode).then(({ segments, outroAtMs }) => {
         setMarkers(mergeTimelineMarkers(mkvChapters, segments, outroAtMs, durationRef.current * 1000));
+        const introSeg = segments.find((s) => /intro|op/i.test(s.label));
+        const recapSeg = segments.find((s) => /recap/i.test(s.label));
+        const outroSeg = segments.find((s) => /outro|ed|credits/i.test(s.label));
+        const payload: Record<string, { start_sec: number; end_sec: number }> = {};
+        if (introSeg) payload.intro = { start_sec: introSeg.startMs / 1000, end_sec: introSeg.endMs / 1000 };
+        if (recapSeg) payload.recap = { start_sec: recapSeg.startMs / 1000, end_sec: recapSeg.endMs / 1000 };
+        if (outroSeg) {
+          payload.outro = { start_sec: outroSeg.startMs / 1000, end_sec: outroSeg.endMs / 1000 };
+        } else if (outroAtMs && durationRef.current > 0) {
+          payload.outro = { start_sec: outroAtMs / 1000, end_sec: Math.max(outroAtMs / 1000 + 5, durationRef.current - 1) };
+        }
+        if (Object.keys(payload).length > 0) {
+          mpvApi.command(["script-message", "introdb-segments", JSON.stringify(payload)]);
+        }
       });
 
       const newSess: PlaybackSession = {
@@ -574,6 +603,8 @@ export const App: React.FC = () => {
     setSession(null);
     setFailoverBanner(null);
     setLowerQualityOffer(null);
+    setNotifySkipText("");
+    setNotifySkipHint("");
     if (activeProfile) {
       desktopApi.setDiscordActivity("Browsing Alder", activeProfile.name);
     }
@@ -652,6 +683,10 @@ export const App: React.FC = () => {
           setRtxVsrPersisted(Boolean(value));
         } else if (name === "user-data/rtx-vsr-reason" && typeof value === "string") {
           setRtxVsrReason(value);
+        } else if (name === "user-data/notify-skip-text") {
+          setNotifySkipText(typeof value === "string" ? value : "");
+        } else if (name === "user-data/notify-skip-hint") {
+          setNotifySkipHint(typeof value === "string" ? value : "");
         }
       })
       .then((fn) => {
@@ -702,8 +737,9 @@ export const App: React.FC = () => {
             mpvApi.command(["sub-add", f]);
           } else if (/\.(mp4|mkv|avi|mov|webm|m4v|ts|mp3|flac)$/.test(lower)) {
             const name = f.split(/[\\/]/).pop() || "Local File";
+            const isEp = /(?:s\d{1,2}e\d{1,2}|\d{1,2}x\d{2}|episode|ep\.?\s*\d+)/i.test(name);
             setSession({
-              item: { id: f, type: "movie", name },
+              item: { id: f, type: isEp ? "series" : "movie", name },
               videoId: f,
               title: name,
               streams: [],
@@ -711,7 +747,13 @@ export const App: React.FC = () => {
               attempts: 0,
               startSecs: 0,
             });
-            mpvApi.load(f, 0, name);
+            mpvApi.load(f, 0, name).then(() => {
+              mpvApi.command([
+                "script-message",
+                "content-metadata",
+                JSON.stringify({ content_type: isEp ? "series" : "movie" }),
+              ]);
+            });
           }
         }
       }).then((fn) => {
@@ -732,8 +774,9 @@ export const App: React.FC = () => {
     if (!path?.trim()) return;
     const trimmed = path.trim();
     const title = trimmed.split(/[\\/]/).pop() || "Stream";
+    const isEp = /(?:s\d{1,2}e\d{1,2}|\d{1,2}x\d{2}|episode|ep\.?\s*\d+)/i.test(title);
     setSession({
-      item: { id: trimmed, type: "movie", name: title },
+      item: { id: trimmed, type: isEp ? "series" : "movie", name: title },
       videoId: trimmed,
       title,
       streams: [],
@@ -742,6 +785,11 @@ export const App: React.FC = () => {
       startSecs: 0,
     });
     await mpvApi.load(trimmed, 0, title);
+    mpvApi.command([
+      "script-message",
+      "content-metadata",
+      JSON.stringify({ content_type: isEp ? "series" : "movie" }),
+    ]);
   };
 
   // Handle CLI launch arguments (local video file or stremio:// addon link)
@@ -1005,6 +1053,8 @@ export const App: React.FC = () => {
           rtxVsrActive={rtxVsrActive}
           rtxVsrPersisted={rtxVsrPersisted}
           rtxVsrReason={rtxVsrReason}
+          notifySkipText={notifySkipText}
+          notifySkipHint={notifySkipHint}
           settings={activeProfile.settings}
           streams={session.streams}
           currentStreamIdx={session.currentIdx}

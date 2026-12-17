@@ -33,6 +33,8 @@ function M.hide_skip_overlay()
     if M.skip_button then
         M.skip_button:hide()
     end
+    mp.set_property("user-data/notify-skip-text", "")
+    mp.set_property("user-data/notify-skip-hint", "")
 end
 
 -- Show the skip overlay
@@ -47,6 +49,8 @@ function M.show_skip_overlay(message, duration, is_prompt, hint_text)
     if M.skip_button then
         M.skip_button:set_message(message, is_prompt, hint_text)
     end
+    mp.set_property("user-data/notify-skip-text", message or "")
+    mp.set_property("user-data/notify-skip-hint", hint_text or (is_prompt and "Press TAB" or ""))
 
     if display_duration > 0 then
         state.ui_state.overlay_timer = mp.add_timeout(display_duration, M.hide_skip_overlay)

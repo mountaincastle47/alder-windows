@@ -69,7 +69,8 @@ Alder for Windows unifies the calm living-room UX of **Alder**, the native Windo
 | `Shift+R` | Toggle NVIDIA RTX VSR |
 | `A` / `V` / `S` | Toggle Audio & Subs / Video / Sources drawer |
 | `I` | Toggle mpv Stats overlay |
-| `Enter` / `Tab` | Skip Intro / Recap (when visible) |
+| `Tab` | Skip Intro / Recap / Outro (registered or unregistered via Stremio-Kai Hybrid engine) |
+| `Enter` | Skip Intro / Recap (when visible) |
 
 ---
 

@@ -280,6 +280,8 @@ impl MpvEngine {
             ("user-data/rtx-vsr-active", MPV_FORMAT_FLAG),
             ("user-data/rtx-vsr-persisted-enabled", MPV_FORMAT_FLAG),
             ("user-data/rtx-vsr-reason", MPV_FORMAT_STRING),
+            ("user-data/notify-skip-text", MPV_FORMAT_STRING),
+            ("user-data/notify-skip-hint", MPV_FORMAT_STRING),
             ("glsl-shaders", MPV_FORMAT_STRING),
             ("vf", MPV_FORMAT_STRING),
             ("af", MPV_FORMAT_STRING),
@@ -444,7 +446,11 @@ impl MpvEngine {
                                         serde_json::Value::Null
                                     } else {
                                         let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy();
-                                        if (name == "track-list"
+                                        if name.starts_with("user-data/") && s.starts_with('"') && s.ends_with('"') {
+                                            let unwrapped = serde_json::from_str::<String>(&s)
+                                                .unwrap_or_else(|_| s.into_owned());
+                                            serde_json::json!(unwrapped)
+                                        } else if (name == "track-list"
                                             || name == "chapter-list"
                                             || name == "video-params")
                                             && (s.starts_with('[') || s.starts_with('{'))
@@ -534,7 +540,12 @@ impl MpvEngine {
         } else {
             let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
             unsafe { (api.mpv_free)(ptr as *mut c_void) };
-            Ok(Some(s))
+            let out = if name.starts_with("user-data/") && s.starts_with('"') && s.ends_with('"') {
+                serde_json::from_str::<String>(&s).unwrap_or(s)
+            } else {
+                s
+            };
+            Ok(Some(out))
         }
     }
 

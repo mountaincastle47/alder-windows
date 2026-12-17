@@ -58,7 +58,8 @@ local osd = mp.create_osd_overlay('ass-events')
 skip_toast:init(osd)
 
 -- Wire up module dependencies
-notification.skip_button = skip_toast
+-- Alder's React PlayerOverlay renders the skip pill via user-data/notify-skip-text
+notification.skip_button = nil
 filter_engine.notification = notification
 skip_executor.filter_engine = filter_engine
 skip_executor.notification = notification
@@ -254,6 +255,7 @@ end
 -- Fetch IntroDB segments asynchronously via Python subprocess (no CORS restrictions).
 local function fetch_introdb_segments(imdb_id, season, episode)
     if not imdb_id or not season or not episode then return end
+    if not utils.file_info(python_exe) then return end
 
     local python_code = string.format(
         "import urllib.request,sys\n" ..
@@ -589,12 +591,21 @@ mp.register_script_message("content-metadata", function(json)
         fetch_introdb_segments(data.imdb_id, data.season, data.episode)
     end
 
-    -- If finalize_setup already ran but mode is still "none" (waiting for content type),
-    -- trigger it now
-    if state.skip_state.mode == "none" and content.is_series() and content.is_setup_pending() then
+    -- If finalize_setup already ran or is pending and mode is still "none", trigger it now
+    if state.skip_state.mode == "none" and content.is_series() then
         content.set_setup_pending(false)
         mp.msg.info("Content type now available, running deferred setup")
         finalize_setup()
+    end
+end)
+
+-- Handler for IntroDB segments pushed directly from Alder frontend
+mp.register_script_message("introdb-segments", function(json)
+    local data = utils.parse_json(json)
+    if not data or type(data) ~= "table" then return end
+    state.chapter_cache.introdb_segments = data
+    if state.skip_state.mode == "hybrid" then
+        inject_introdb_virtual_chapters()
     end
 end)
 

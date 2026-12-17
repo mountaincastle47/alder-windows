@@ -233,7 +233,7 @@ export async function fetchStreams(
       const results = await Promise.allSettled(
         streamAddons.map(async (addon) => {
           const url = `${addonBase(addon.transportUrl)}/stream/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
-          const json = await fetchJson<{ streams?: RawStream[] }>(url, { timeoutMs: 8000 });
+          const json = await fetchJson<{ streams?: RawStream[] }>(url, { timeoutMs: 14000 });
           return (json.streams ?? []).map((stream) => ({
             addonName: addon.manifest.name,
             stream,

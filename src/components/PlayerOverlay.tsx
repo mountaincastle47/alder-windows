@@ -42,6 +42,8 @@ interface Props {
   rtxVsrActive: boolean;
   rtxVsrPersisted?: boolean;
   rtxVsrReason?: string;
+  notifySkipText?: string;
+  notifySkipHint?: string;
   settings: ProfileSettings;
   streams: RankedStream[];
   currentStreamIdx: number;
@@ -80,6 +82,8 @@ export const PlayerOverlay: React.FC<Props> = ({
   rtxVsrActive,
   rtxVsrPersisted = false,
   rtxVsrReason = "",
+  notifySkipText = "",
+  notifySkipHint = "",
   settings,
   streams,
   currentStreamIdx,
@@ -177,41 +181,59 @@ export const PlayerOverlay: React.FC<Props> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const key = e.key.toLowerCase();
+      if (
+        (tag === "INPUT" || tag === "TEXTAREA") &&
+        e.code !== "Escape" &&
+        e.key !== "Escape" &&
+        e.code !== "Tab" &&
+        e.key !== "Tab"
+      ) {
+        return;
+      }
       bumpHud();
-      if (e.code === "Space" || e.code === "KeyK") {
+      if (e.code === "Space" || e.key === " " || e.code === "KeyK" || key === "k") {
         e.preventDefault();
         mpvApi.command(["cycle", "pause"]);
-      } else if (e.code === "ArrowLeft" || e.code === "KeyJ") {
+      } else if (e.code === "ArrowLeft" || e.key === "ArrowLeft" || e.code === "KeyJ" || key === "j") {
         mpvApi.command(["seek", e.shiftKey ? "-30" : "-10", "relative"]);
-      } else if (e.code === "ArrowRight" || e.code === "KeyL") {
+      } else if (e.code === "ArrowRight" || e.key === "ArrowRight" || e.code === "KeyL" || key === "l") {
         mpvApi.command(["seek", e.shiftKey ? "30" : "10", "relative"]);
-      } else if (e.code === "ArrowUp") {
+      } else if (e.code === "ArrowUp" || e.key === "ArrowUp") {
         e.preventDefault();
         mpvApi.setProperty("volume", String(Math.min(150, Math.round(volume + 5))));
-      } else if (e.code === "ArrowDown") {
+      } else if (e.code === "ArrowDown" || e.key === "ArrowDown") {
         e.preventDefault();
         mpvApi.setProperty("volume", String(Math.max(0, Math.round(volume - 5))));
-      } else if (e.code === "KeyM") {
+      } else if (e.code === "KeyM" || key === "m") {
         mpvApi.command(["cycle", "mute"]);
-      } else if (e.code === "KeyF") {
+      } else if (e.code === "KeyF" || key === "f") {
         onToggleFullscreen();
-      } else if (e.altKey && e.code === "KeyP") {
+      } else if (e.altKey && (e.code === "KeyP" || key === "p")) {
         mpvApi.togglePip();
-      } else if (e.code === "KeyI") {
+      } else if (e.code === "KeyI" || key === "i") {
         mpvApi.command(["script-binding", "stats/display-stats-toggle"]);
-      } else if (e.code === "KeyA") {
+      } else if (e.code === "KeyA" || key === "a") {
         setDrawer((d) => (d === "audio" ? "none" : "audio"));
-      } else if (e.code === "KeyV") {
+      } else if (e.code === "KeyV" || key === "v") {
         setDrawer((d) => (d === "video" ? "none" : "video"));
-      } else if (e.code === "KeyS" && streams.length > 0) {
+      } else if ((e.code === "KeyS" || key === "s") && streams.length > 0) {
         setDrawer((d) => (d === "sources" ? "none" : "sources"));
-      } else if ((e.code === "Enter" || e.code === "Tab") && activeSkip?.endMs) {
+      } else if (e.code === "Tab" || e.key === "Tab") {
+        e.preventDefault();
+        if (activeSkip?.endMs) {
+          mpvApi.command(["seek", String(activeSkip.endMs / 1000), "absolute"]);
+        } else {
+          mpvApi.command(["script-message", "perform-skip"]);
+        }
+      } else if ((e.code === "Enter" || e.key === "Enter") && activeSkip?.endMs) {
         e.preventDefault();
         mpvApi.command(["seek", String(activeSkip.endMs / 1000), "absolute"]);
-      } else if (e.code === "Escape") {
+      } else if (e.code === "Escape" || e.key === "Escape") {
         if (drawer !== "none") setDrawer("none");
         else if (isFullscreen) onToggleFullscreen();
-      } else if (e.shiftKey && e.code === "KeyR") {
+      } else if (e.shiftKey && (e.code === "KeyR" || key === "r")) {
         mpvApi.toggleRtxVsr();
       }
     };
@@ -323,6 +345,22 @@ export const PlayerOverlay: React.FC<Props> = ({
         >
           <FastForward size={16} />
           Skip {activeSkip.title}
+        </button>
+      )}
+
+      {!activeSkip && notifySkipText && (
+        <button
+          className="skip-pill"
+          onClick={() => mpvApi.command(["script-message", "perform-skip"])}
+          title="Press Tab to skip (works for unregistered intros/outros too)"
+        >
+          <FastForward size={16} />
+          <span>{notifySkipText}</span>
+          {notifySkipHint && (
+            <span style={{ fontSize: 11.5, opacity: 0.72, fontWeight: 500 }}>
+              · {notifySkipHint}
+            </span>
+          )}
         </button>
       )}
 
