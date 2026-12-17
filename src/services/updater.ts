@@ -1,6 +1,7 @@
 import { fetchJson } from "./http";
+import pkg from "../../package.json";
 
-export const CURRENT_VERSION = "1.0.17";
+export const CURRENT_VERSION: string = pkg.version;
 const RELEASES_LATEST_URL =
   "https://api.github.com/repos/mountaincastle47/alder-windows/releases/latest";
 
