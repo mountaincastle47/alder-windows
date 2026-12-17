@@ -17,6 +17,7 @@ export const PROFILE_COLORS = [
 export function defaultSettings(): ProfileSettings {
   return {
     streamPreference: "best_picture",
+    streamSortOrder: "quality_size",
     autoPlayBest: true,
     disableP2P: false,
     rtxVsrEnabled: false,

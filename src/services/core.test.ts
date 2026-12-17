@@ -289,3 +289,117 @@ describe("Playback & Continue Watching Stress Cases", () => {
     expect(computeSafeResumeSecs({ timeOffset: 400, duration: 1320, videoId: "tt1:1:1" }, "tt1:1:1")).toBe(400);
   });
 });
+
+describe("Stream Picking Accuracy & Customizable Sort Order", () => {
+  const ldrStreams = [
+    {
+      addonName: "NoisyAddon",
+      stream: {
+        name: "Torrentio [RD+]",
+        title: "Random.Different.Show.S01E01.2160p.REMUX.50 GB",
+        url: "https://debrid/wrong-show",
+        behaviorHints: { filename: "Random.Different.Show.S01E01.2160p.REMUX.mkv" },
+      },
+    },
+    {
+      addonName: "Torrentio",
+      stream: {
+        name: "Torrentio [RD+]",
+        title: "Love.Death.and.Robots.S02E01.2160p.10 GB",
+        url: "https://debrid/wrong-ep",
+        behaviorHints: { filename: "Love.Death.and.Robots.S02E01.2160p.mkv" },
+      },
+    },
+    {
+      addonName: "Torrentio",
+      stream: {
+        name: "Torrentio [RD download]",
+        title: "Love.Death.and.Robots.S01E01.2160p.REMUX.12 GB",
+        url: "https://debrid/uncached",
+        behaviorHints: { filename: "Love.Death.and.Robots.S01E01.2160p.REMUX.mkv" },
+      },
+    },
+    {
+      addonName: "Torrentio",
+      stream: {
+        name: "Torrentio [RD+]",
+        title: "Love.Death.and.Robots.S01E01.SAMPLE.2160p.2 GB",
+        url: "https://debrid/sample",
+        behaviorHints: { filename: "Love.Death.and.Robots.S01E01.SAMPLE.2160p.mkv" },
+      },
+    },
+    {
+      addonName: "Torrentio",
+      stream: {
+        name: "Torrentio [RD+]",
+        title: "Love.Death.and.Robots.S01E01.1080p.WEB-DL.1.2 GB",
+        url: "https://debrid/cached-1080p-small",
+        behaviorHints: { filename: "Love.Death.and.Robots.S01E01.1080p.WEB-DL.mkv" },
+      },
+    },
+    {
+      addonName: "Torrentio",
+      stream: {
+        name: "Torrentio [RD+]",
+        title: "Love.Death.and.Robots.S01E01.2160p.HDR10.2.5 GB",
+        url: "https://debrid/cached-4k-small",
+        behaviorHints: { filename: "Love.Death.and.Robots.S01E01.2160p.HDR10.mkv" },
+      },
+    },
+    {
+      addonName: "Torrentio",
+      stream: {
+        name: "Torrentio [RD+]",
+        title: "Love.Death.and.Robots.S01E01.2160p.HDR10.8.0 GB",
+        url: "https://debrid/cached-4k-large",
+        behaviorHints: { filename: "Love.Death.and.Robots.S01E01.2160p.HDR10.mkv" },
+      },
+    },
+    {
+      addonName: "Torrentio",
+      stream: {
+        name: "Torrentio [RD+]",
+        title: "Love.Death.and.Robots.S01E01.1080p.REMUX.15.0 GB",
+        url: "https://debrid/cached-1080p-huge",
+        behaviorHints: { filename: "Love.Death.and.Robots.S01E01.1080p.REMUX.mkv" },
+      },
+    },
+  ];
+
+  it("rejects wrong-show, wrong-episode, uncached, and sample streams and picks accurate cached 4K largest by default", () => {
+    const ranked = rankStreams(ldrStreams, "best_picture", undefined, {
+      videoId: "tt9561862:1:1",
+      titleName: "Love, Death & Robots",
+      sortOrder: "quality_size",
+    });
+    expect(ranked[0].url).toBe("https://debrid/cached-4k-large");
+    const urls = ranked.map((r) => r.url);
+    expect(urls.indexOf("https://debrid/cached-1080p-small")).toBeLessThan(urls.indexOf("https://debrid/uncached"));
+    expect(urls.indexOf("https://debrid/uncached")).toBeLessThan(urls.indexOf("https://debrid/sample"));
+    expect(urls.indexOf("https://debrid/sample")).toBeLessThan(urls.indexOf("https://debrid/wrong-show"));
+    expect(urls.indexOf("https://debrid/wrong-show")).toBeLessThan(urls.indexOf("https://debrid/wrong-ep"));
+  });
+
+  it("supports customizable size_quality, quality_smallest, and addon_order", () => {
+    const sizeFirst = rankStreams(ldrStreams, "best_picture", undefined, {
+      videoId: "tt9561862:1:1",
+      titleName: "Love, Death & Robots",
+      sortOrder: "size_quality",
+    });
+    expect(sizeFirst[0].url).toBe("https://debrid/cached-1080p-huge");
+
+    const smallestQuality = rankStreams(ldrStreams, "best_picture", undefined, {
+      videoId: "tt9561862:1:1",
+      titleName: "Love, Death & Robots",
+      sortOrder: "quality_smallest",
+    });
+    expect(smallestQuality[0].url).toBe("https://debrid/cached-4k-small");
+
+    const addonOrder = rankStreams(ldrStreams, "best_picture", undefined, {
+      videoId: "tt9561862:1:1",
+      titleName: "Love, Death & Robots",
+      sortOrder: "addon_order",
+    });
+    expect(addonOrder[0].url).toBe("https://debrid/cached-1080p-small");
+  });
+});

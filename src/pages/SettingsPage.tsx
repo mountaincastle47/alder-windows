@@ -11,6 +11,7 @@ import type {
   ProfileSettings,
   RatingsDisplay,
   StreamPreference,
+  StreamSortOrder,
   VisualProfile,
 } from "../services/types";
 
@@ -115,6 +116,25 @@ export const SettingsPage: React.FC<Props> = ({
               <option value="best_picture">Best picture</option>
               <option value="balanced">Balanced</option>
               <option value="fast_start">Fast start</option>
+            </select>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Stream Picking Order</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Always prioritizes accurate title/episode &amp; cached debrid first, then sorts by your chosen order
+              </div>
+            </div>
+            <select
+              className="select-field"
+              value={s.streamSortOrder ?? "quality_size"}
+              onChange={(e) => onUpdateSettings({ streamSortOrder: e.target.value as StreamSortOrder })}
+            >
+              <option value="quality_size">Cached → Highest Quality → Largest Size</option>
+              <option value="size_quality">Cached → Largest Size → Highest Quality</option>
+              <option value="quality_smallest">Cached → Highest Quality → Smallest Size</option>
+              <option value="addon_order">Cached → Add-on Order</option>
             </select>
           </div>
 

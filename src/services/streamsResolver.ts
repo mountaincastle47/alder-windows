@@ -1,4 +1,4 @@
-import type { RankedStream, RawStream, StreamPreference } from "./types";
+import type { RankedStream, RawStream, StreamPreference, StreamSortOrder } from "./types";
 
 export const FAILOVER_MAX_TRIES = 3;
 export const FAILOVER_STALL_MS = 12_000;
@@ -81,18 +81,115 @@ export function resolveStreamUrl(
   return { url: null, isP2P: false };
 }
 
+export function detectCacheTier(text: string, isP2P: boolean): number {
+  if (isP2P) return 0;
+  const lower = text.toLowerCase();
+  if (
+    /\b(rd|ad|pm|tb|ed|dl|oc)\s*(download|uncached)\b|\b(uncached|not\s*cached)\b|⏳/.test(lower)
+  ) {
+    return 1; // Uncached debrid (plays placeholder or stalls)
+  }
+  if (
+    /\[(rd|ad|pm|tb|ed|dl|oc)\+\]|\b(rd\+|ad\+|pm\+|tb\+|cached|instant)\b|⚡/.test(lower)
+  ) {
+    return 3; // Cached debrid
+  }
+  return 2; // Direct HTTP / unspecified
+}
+
+export function isSampleOrExtra(text: string, titleName?: string): boolean {
+  const lower = text.toLowerCase();
+  const titleLower = (titleName || "").toLowerCase();
+  const words = ["sample", "trailer", "featurette", "behind the scenes", "behind_the_scenes", "bonus"];
+  for (const w of words) {
+    if (!titleLower.includes(w) && new RegExp(`\\b${w.replace(/ /g, "[\\s._-]+")}\\b`, "i").test(lower)) {
+      return true;
+    }
+  }
+  if (!titleLower.includes("extra") && /\bextras?\b/i.test(lower) && !/\bextraordinary\b/i.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+export function computeEpisodeAccuracy(text: string, targetVideoId?: string): number {
+  if (!targetVideoId) return 1;
+  const parts = targetVideoId.split(":");
+  if (parts.length < 3) return 1;
+  const targetS = parseInt(parts[parts.length - 2], 10);
+  const targetE = parseInt(parts[parts.length - 1], 10);
+  if (Number.isNaN(targetS) || Number.isNaN(targetE)) return 1;
+
+  // Match S01E01, S01E01-E02, 1x01, Season 1 Episode 1
+  const patterns = [
+    /s(\d{1,3})[\s._-]*e(\d{1,4})(?:\s*[-–~]\s*e?(\d{1,4}))?/gi,
+    /\b(\d{1,2})x(\d{1,4})(?:\s*[-–~]\s*(\d{1,4}))?\b/gi,
+    /season[\s._-]*(\d{1,3})[\s._-]+episode[\s._-]*(\d{1,4})/gi,
+  ];
+  const found: Array<{ s: number; e1: number; e2: number }> = [];
+  for (const re of patterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      const s = parseInt(m[1], 10);
+      const e1 = parseInt(m[2], 10);
+      const e2 = m[3] ? parseInt(m[3], 10) : e1;
+      if (!Number.isNaN(s) && !Number.isNaN(e1)) {
+        found.push({ s, e1, e2: Number.isNaN(e2) ? e1 : Math.max(e1, e2) });
+      }
+    }
+  }
+  if (found.length === 0) return 1; // Neutral: no explicit episode marker
+  if (found.some((f) => f.s === targetS && targetE >= f.e1 && targetE <= f.e2)) {
+    return 2; // Exact match
+  }
+  return 0; // Explicit mismatch (wrong season or episode)
+}
+
+export function computeTitleAccuracy(text: string, titleName?: string): number {
+  if (!titleName) return 1;
+  const stopWords = new Set(["the", "and", "for", "with", "from", "of", "in", "on", "at", "to", "a", "an"]);
+  const tokens = titleName
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !stopWords.has(t));
+  if (tokens.length === 0) return 1;
+  const normText = text.toLowerCase().replace(/[^a-z0-9\s]/g, " ");
+  let matches = 0;
+  for (const tok of tokens) {
+    if (normText.includes(tok)) matches += 1;
+  }
+  if (matches === 0) return 0;
+  if (matches === tokens.length || (tokens.length >= 2 && matches >= 2)) return 2;
+  return 1;
+}
+
 export function rankStreams(
   items: Array<{ addonName: string; stream: RawStream }>,
   preference: StreamPreference,
   streamingServerUrl = "http://127.0.0.1:11470",
-  options?: { disableP2P?: boolean }
+  options?: {
+    disableP2P?: boolean;
+    sortOrder?: StreamSortOrder;
+    videoId?: string;
+    titleName?: string;
+  }
 ): RankedStream[] {
-  const ranked: RankedStream[] = [];
+  const sortOrder = options?.sortOrder ?? "quality_size";
+  const ranked: Array<{
+    item: RankedStream;
+    epAcc: number;
+    titleAcc: number;
+    badFile: boolean;
+    cacheTier: number;
+    qualityScore: number;
+    origIdx: number;
+  }> = [];
 
-  for (const { addonName, stream } of items) {
+  items.forEach(({ addonName, stream }, origIdx) => {
     const { url, isP2P } = resolveStreamUrl(stream, streamingServerUrl);
-    if (!url) continue;
-    if (options?.disableP2P && isP2P) continue;
+    if (!url) return;
+    if (options?.disableP2P && isP2P) return;
 
     const combined = [
       stream.name || "",
@@ -100,6 +197,7 @@ export function rankStreams(
       stream.description || "",
       stream.behaviorHints?.filename || "",
     ].join(" ");
+    const releaseText = stream.behaviorHints?.filename || stream.title || stream.description || stream.name || "";
 
     const { res, label } = extractResolution(combined);
     const hdr = extractHdr(combined);
@@ -108,39 +206,35 @@ export function rankStreams(
     const sizeGb = extractSizeGb(combined);
     const release = extractRelease(stream);
 
-    let score = 0;
-    // Debrid / direct HTTP strongly preferred over P2P torrents (Alder rule)
-    if (!isP2P) score += 5000;
-    if (/cached|\[\+\]|rd\+|ad\+|pm\+|tb\+|debrid/i.test(combined)) score += 600;
-    if (/\bremux\b/i.test(combined)) score += preference === "best_picture" ? 300 : preference === "balanced" ? 120 : -200;
+    const cacheTier = detectCacheTier(combined, isP2P);
+    const epAcc = computeEpisodeAccuracy(releaseText, options?.videoId);
+    const titleAcc = computeTitleAccuracy(releaseText, options?.titleName);
+    const isCam = /\b(cam|camrip|hdcam|ts|telesync|hdts|screener|r5)\b/i.test(combined);
+    const badFile = isCam || isSampleOrExtra(releaseText, options?.titleName);
 
+    let qualityScore = 0;
+    if (/\bremux\b/i.test(combined)) {
+      qualityScore += preference === "best_picture" ? 300 : preference === "balanced" ? 120 : -200;
+    }
     if (preference === "best_picture") {
-      score += res === 2160 ? 2000 : res === 1080 ? 1200 : res === 720 ? 500 : 100;
-      if (hdr) score += 250;
-      if (audio.includes("TrueHD") || audio.includes("DTS-HD") || audio.includes("Atmos")) score += 180;
-      if (sizeGb) score += Math.min(sizeGb * 8, 250);
+      qualityScore += res === 2160 ? 2000 : res === 1080 ? 1200 : res === 720 ? 500 : 100;
+      if (hdr) qualityScore += 250;
+      if (audio.includes("TrueHD") || audio.includes("DTS-HD") || audio.includes("Atmos")) qualityScore += 180;
     } else if (preference === "balanced") {
-      score += res === 1080 ? 1800 : res === 2160 ? 1500 : res === 720 ? 800 : 100;
-      if (hdr) score += 120;
-      if (codec === "HEVC" || codec === "AV1") score += 100;
-      if (sizeGb !== null) {
-        if (sizeGb >= 1.5 && sizeGb <= 18) score += 220;
-        else if (sizeGb > 35) score -= 250;
-      }
+      qualityScore += res === 1080 ? 1800 : res === 2160 ? 1500 : res === 720 ? 800 : 100;
+      if (hdr) qualityScore += 120;
+      if (codec === "HEVC" || codec === "AV1") qualityScore += 100;
     } else {
-      // fast_start
-      score += res === 1080 ? 1800 : res === 720 ? 1500 : res === 2160 ? 900 : 200;
-      if (sizeGb !== null) {
-        if (sizeGb <= 6) score += 400;
-        else if (sizeGb <= 15) score += 150;
-        else score -= Math.min((sizeGb - 15) * 20, 600);
-      }
+      qualityScore += res === 1080 ? 1800 : res === 720 ? 1500 : res === 2160 ? 900 : 200;
     }
 
-    // Penalize cam/ts/screener
-    if (/\b(cam|hdcam|ts|telesync|hdts|screener|r5)\b/i.test(combined)) {
-      score -= 3000;
-    }
+    const totalScore =
+      epAcc * 100_000 +
+      titleAcc * 50_000 +
+      (badFile ? -40_000 : 0) +
+      cacheTier * 10_000 +
+      qualityScore +
+      (sizeGb ? Math.round(sizeGb * 10) : 0);
 
     const reqHeaders = stream.behaviorHints?.proxyHeaders?.request;
     const headers: string[] = [];
@@ -151,31 +245,69 @@ export function rankStreams(
     }
 
     ranked.push({
-      raw: stream,
-      addonName,
-      url,
-      infoHash: stream.infoHash,
-      fileIdx: stream.fileIdx,
-      isP2P,
-      quality: label,
-      resolution: res,
-      hdr,
-      audio,
-      codec,
-      release,
-      sizeGb,
-      sizeLabel: sizeGb !== null ? `${sizeGb} GB` : "—",
-      score,
-      isBestMatch: false,
-      headers,
+      item: {
+        raw: stream,
+        addonName,
+        url,
+        infoHash: stream.infoHash,
+        fileIdx: stream.fileIdx,
+        isP2P,
+        quality: label,
+        resolution: res,
+        hdr,
+        audio,
+        codec,
+        release,
+        sizeGb,
+        sizeLabel: sizeGb !== null ? `${sizeGb} GB` : "—",
+        score: totalScore,
+        isBestMatch: false,
+        headers,
+      },
+      epAcc,
+      titleAcc,
+      badFile,
+      cacheTier,
+      qualityScore,
+      origIdx,
     });
-  }
+  });
 
-  ranked.sort((a, b) => b.score - a.score);
-  if (ranked.length > 0) {
-    ranked[0].isBestMatch = true;
+  ranked.sort((a, b) => {
+    if (b.epAcc !== a.epAcc) return b.epAcc - a.epAcc;
+    if (b.titleAcc !== a.titleAcc) return b.titleAcc - a.titleAcc;
+    if (a.badFile !== b.badFile) return a.badFile ? 1 : -1;
+    if (b.cacheTier !== a.cacheTier) return b.cacheTier - a.cacheTier;
+
+    const aSize = a.item.sizeGb ?? -1;
+    const bSize = b.item.sizeGb ?? -1;
+
+    if (sortOrder === "addon_order") {
+      return a.origIdx - b.origIdx;
+    }
+    if (sortOrder === "size_quality") {
+      if (bSize !== aSize) return bSize - aSize;
+      if (b.qualityScore !== a.qualityScore) return b.qualityScore - a.qualityScore;
+      return a.origIdx - b.origIdx;
+    }
+    if (sortOrder === "quality_smallest") {
+      if (b.qualityScore !== a.qualityScore) return b.qualityScore - a.qualityScore;
+      const aMin = a.item.sizeGb ?? Number.MAX_SAFE_INTEGER;
+      const bMin = b.item.sizeGb ?? Number.MAX_SAFE_INTEGER;
+      if (aMin !== bMin) return aMin - bMin;
+      return a.origIdx - b.origIdx;
+    }
+    // quality_size (default): Highest quality -> Largest size
+    if (b.qualityScore !== a.qualityScore) return b.qualityScore - a.qualityScore;
+    if (bSize !== aSize) return bSize - aSize;
+    return a.origIdx - b.origIdx;
+  });
+
+  const result = ranked.map((r) => r.item);
+  if (result.length > 0) {
+    result[0].isBestMatch = true;
   }
-  return ranked;
+  return result;
 }
 
 export function findLowerQualityFallback(

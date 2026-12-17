@@ -1,4 +1,5 @@
 export type StreamPreference = "best_picture" | "balanced" | "fast_start";
+export type StreamSortOrder = "quality_size" | "size_quality" | "quality_smallest" | "addon_order";
 export type RatingsDisplay = "off" | "imdb" | "letterboxd" | "both" | "all";
 export type Anime4KPreset = "off" | "fast" | "hq";
 export type VisualProfile = "kai" | "vivid" | "original";
@@ -6,6 +7,7 @@ export type AudioPreset = "default" | "cinema" | "night";
 
 export interface ProfileSettings {
   streamPreference: StreamPreference;
+  streamSortOrder?: StreamSortOrder;
   autoPlayBest: boolean;
   disableP2P: boolean;
   rtxVsrEnabled: boolean;

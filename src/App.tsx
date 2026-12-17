@@ -491,7 +491,12 @@ export const App: React.FC = () => {
         raw,
         activeProfile.settings.streamPreference,
         activeProfile.settings.streamingServerUrl,
-        { disableP2P: activeProfile.settings.disableP2P }
+        {
+          disableP2P: activeProfile.settings.disableP2P,
+          sortOrder: activeProfile.settings.streamSortOrder ?? "quality_size",
+          videoId: targetId,
+          titleName: item.name,
+        }
       );
 
       if (ranked.length === 0) {
@@ -569,7 +574,12 @@ export const App: React.FC = () => {
         raw,
         activeProfile.settings.streamPreference,
         activeProfile.settings.streamingServerUrl,
-        { disableP2P: activeProfile.settings.disableP2P }
+        {
+          disableP2P: activeProfile.settings.disableP2P,
+          sortOrder: activeProfile.settings.streamSortOrder ?? "quality_size",
+          videoId: targetId,
+          titleName: item.name,
+        }
       );
       setSourcesModal({ item, videoId: targetId, label, streams: ranked, loading: false });
     },
