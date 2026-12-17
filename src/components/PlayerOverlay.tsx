@@ -208,6 +208,10 @@ export const PlayerOverlay: React.FC<Props> = ({
         return;
       }
       bumpHud();
+      if (e.repeat && (e.code === "Tab" || e.key === "Tab" || e.code === "Enter" || e.key === "Enter" || e.code === "Space" || e.key === " " || e.code === "KeyF" || key === "f" || e.code === "Escape" || key === "Escape")) {
+        e.preventDefault();
+        return;
+      }
       if (e.code === "Space" || e.key === " " || e.code === "KeyK" || key === "k") {
         e.preventDefault();
         mpvApi.command(["cycle", "pause"]);

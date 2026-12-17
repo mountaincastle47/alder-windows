@@ -262,6 +262,34 @@ export function normalizeLibraryTimeSec(
   };
 }
 
+export function isNextEpisodePendingRaw(raw: any): boolean {
+  return (
+    raw?.type !== "movie" &&
+    Number(raw?.state?.timeOffset) === 1 &&
+    Boolean(raw?.state?.video_id)
+  );
+}
+
+export function computeSafeResumeSecs(
+  progress?: MetaPreview["_progress"],
+  targetVideoId?: string
+): number {
+  if (!progress || progress.nextEpisodePending) return 0;
+  if (progress.videoId && targetVideoId && progress.videoId !== targetVideoId) {
+    return 0;
+  }
+  if (!Number.isFinite(progress.timeOffset) || progress.timeOffset < 5) {
+    return 0;
+  }
+  if (progress.duration > 0) {
+    const ratio = progress.timeOffset / progress.duration;
+    if (ratio >= 0.9 || (progress.duration > 60 && progress.duration - progress.timeOffset <= 15)) {
+      return 0;
+    }
+  }
+  return Math.floor(progress.timeOffset);
+}
+
 export function buildStremioLibraryPutItem(
   existingRaw: any | undefined,
   opts: {
@@ -274,6 +302,8 @@ export function buildStremioLibraryPutItem(
     durationSec?: number;
     videoId?: string;
     inLibrary?: boolean;
+    nextEpisodePending?: boolean;
+    finished?: boolean;
   }
 ): Record<string, any> {
   const now = new Date().toISOString();
@@ -289,7 +319,11 @@ export function buildStremioLibraryPutItem(
 
   const hasProgress =
     opts.timeOffsetSec !== undefined && opts.durationSec !== undefined;
-  const offsetMs = hasProgress
+  const offsetMs = opts.nextEpisodePending
+    ? 1
+    : opts.finished
+    ? 0
+    : hasProgress
     ? Math.max(0, Math.round(opts.timeOffsetSec! * 1000))
     : prevState.timeOffset ?? 0;
   const durationMs = hasProgress
@@ -312,13 +346,17 @@ export function buildStremioLibraryPutItem(
     _mtime: now,
     behaviorHints: base.behaviorHints ?? {},
     state: {
-      timeWatched: prevState.timeWatched ?? 0,
       overallTimeWatched: prevState.overallTimeWatched ?? 0,
       timesWatched: prevState.timesWatched ?? 0,
-      flaggedWatched: prevState.flaggedWatched ?? 0,
       watched: prevState.watched ?? null,
       noNotif: prevState.noNotif ?? false,
       ...prevState,
+      timeWatched: opts.nextEpisodePending ? 0 : prevState.timeWatched ?? 0,
+      flaggedWatched: opts.nextEpisodePending
+        ? 0
+        : opts.finished
+        ? 1
+        : prevState.flaggedWatched ?? 0,
       lastWatched: now,
       timeOffset: offsetMs,
       duration: durationMs,
@@ -342,19 +380,40 @@ export function parseVideoId(videoId?: string): { season?: number; episode?: num
 
 export function findNextEpisode(
   videos: VideoEpisode[],
-  currentVideoId: string
+  currentVideoId: string,
+  onlyAired = true
 ): VideoEpisode | null {
+  const parsed = parseVideoId(currentVideoId);
+  const currentIsSpecial =
+    videos.find((v) => v.id === currentVideoId)?.season === 0 || parsed.season === 0;
   const sorted = [...videos]
-    .filter((v) => (v.season ?? 1) >= 1)
+    .filter((v) => {
+      const s = v.season ?? 1;
+      return currentIsSpecial ? s === 0 : s >= 1;
+    })
     .sort((a, b) => {
-      const sa = a.season ?? 1;
-      const sb = b.season ?? 1;
+      const sa = Number(a.season ?? 1);
+      const sb = Number(b.season ?? 1);
       if (sa !== sb) return sa - sb;
-      return (a.episode ?? a.number ?? 0) - (b.episode ?? b.number ?? 0);
+      return Number(a.episode ?? a.number ?? 0) - Number(b.episode ?? b.number ?? 0);
     });
-  const idx = sorted.findIndex((v) => v.id === currentVideoId);
+  let idx = sorted.findIndex((v) => v.id === currentVideoId);
+  if (idx < 0 && parsed.season !== undefined && parsed.episode !== undefined) {
+    idx = sorted.findIndex(
+      (v) =>
+        Number(v.season ?? 1) === parsed.season &&
+        Number(v.episode ?? v.number ?? 0) === parsed.episode
+    );
+  }
   if (idx < 0 || idx + 1 >= sorted.length) return null;
-  return sorted[idx + 1];
+  const next = sorted[idx + 1];
+  if (onlyAired && next.released) {
+    const rel = Date.parse(next.released);
+    if (!Number.isNaN(rel) && rel > Date.now()) {
+      return null;
+    }
+  }
+  return next;
 }
 
 export const DEFAULT_CINEMETA_ADDON: StremioAddon = {

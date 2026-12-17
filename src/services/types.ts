@@ -91,6 +91,7 @@ export interface MetaPreview {
     videoId?: string;
     season?: number;
     episode?: number;
+    nextEpisodePending?: boolean;
   };
 }
 

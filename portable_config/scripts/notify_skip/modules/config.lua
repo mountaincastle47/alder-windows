@@ -38,7 +38,7 @@ M.CONSTANTS = {
     DEBUG_MODE = false,           -- Set to true to enable verbose filter event logging
     
     -- Speed control
-    MAX_SPEED = 90,               -- Fast-forward speed during skip (90x for reliable event detection)
+    MAX_SPEED = 24,               -- Fast-forward speed during skip (24x prevents massive overshoot)
     NORMAL_SPEED = 1,             -- Normal playback speed
     
     -- Timing
@@ -55,8 +55,9 @@ M.CONSTANTS = {
     OUTRO_WINDOW_PERCENT = 0.20,  -- 20% of duration for outro window
     
     -- Timeout safeguard for skip search
-    SKIP_SEARCH_TIMEOUT = 180,    -- Max seconds to search for exit before fallback
-    SKIP_FALLBACK_DURATION = 90,  -- Skip this far if no exit found within timeout
+    SKIP_SEARCH_TIMEOUT = 105,    -- Max video seconds to search for exit before fallback
+    SKIP_FALLBACK_DURATION = 85,  -- Skip this far if no exit found within timeout
+    MAX_WALL_TIME_SECONDS = 6,    -- Hard wall-clock cap so FF never runs away
 }
 
 return M

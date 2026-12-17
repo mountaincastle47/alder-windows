@@ -542,6 +542,16 @@ end
 --============================================================================--
 
 -- Register MPV events
+mp.register_event("start-file", function()
+    filter_engine.stop_silence_skip()
+    app_utils.set_speed(config.CONSTANTS.NORMAL_SPEED)
+    app_utils.set_mute(false)
+end)
+mp.register_event("end-file", function()
+    filter_engine.stop_silence_skip()
+    app_utils.set_speed(config.CONSTANTS.NORMAL_SPEED)
+    app_utils.set_mute(false)
+end)
 mp.register_event("file-loaded", on_file_loaded)
 mp.register_event("shutdown", on_shutdown)
 mp.register_event("seek", on_seek)

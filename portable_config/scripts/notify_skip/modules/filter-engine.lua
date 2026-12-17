@@ -342,7 +342,7 @@ end
 -- Set or update exit candidate with dwell window
 -- Uses FIXED window: Timer starts at FIRST event and does not extend.
 -- We always pick the LATEST event found within that 5s window.
-local DWELL_WINDOW = 5  -- seconds of video time to wait from FIRST candidate
+local DWELL_WINDOW = 2.5  -- seconds of video time to wait from FIRST candidate
 
 function M.set_exit_candidate(candidate_time)
     -- Initialize on first candidate
@@ -454,23 +454,26 @@ function M.start_silence_skip()
         M.notification.show_skip_overlay("Fast Forward", 0, false)
     end
     
-    -- Timeout safeguard: use position-based tracking instead of real-time timer
-    -- This ensures we actually scan 180s of video content, regardless of buffering/network
-    state.skip_state.skip_timeout_timer = mp.add_periodic_timer(0.5, function()
+    -- Timeout safeguard: track both video-elapsed AND wall-clock time so FF never runs away
+    local wall_start = mp.get_time()
+    state.skip_state.skip_timeout_timer = mp.add_periodic_timer(0.1, function()
         local current_pos = utils.get_time()
+        local duration = mp.get_property_native("duration") or 0
         local video_elapsed = current_pos - state.skip_state.skip_start_time
+        local wall_elapsed = mp.get_time() - wall_start
+        local near_eof = duration > 0 and current_pos >= (duration - 10)
         
-        if video_elapsed >= config.CONSTANTS.SKIP_SEARCH_TIMEOUT then
+        if video_elapsed >= config.CONSTANTS.SKIP_SEARCH_TIMEOUT or wall_elapsed >= (config.CONSTANTS.MAX_WALL_TIME_SECONDS or 6) or near_eof then
             if state.skip_state.silence_active or state.skip_state.blackframe_skip_active then
-                -- No exit found after scanning 180s of content, use fallback jump
-                local fallback_position = state.skip_state.skip_start_time + config.CONSTANTS.SKIP_FALLBACK_DURATION
+                local raw_target = state.skip_state.skip_start_time + config.CONSTANTS.SKIP_FALLBACK_DURATION
+                local fallback_position = duration > 0 and math.min(raw_target, math.max(0, duration - 10)) or raw_target
                 state.filter_tracking.detected_skip_end = fallback_position
                 
-                mp.msg.info(string.format("Skip timeout: no exit found after %.0fs of content, jumping to fallback (%.1fs)",
-                    video_elapsed, fallback_position))
+                mp.msg.info(string.format("Skip timeout: video=%.1fs wall=%.1fs, jumping to fallback (%.1fs)",
+                    video_elapsed, wall_elapsed, fallback_position))
                 
-                utils.set_time(fallback_position)
                 M.stop_silence_skip()
+                utils.set_time(fallback_position)
             end
         end
     end)

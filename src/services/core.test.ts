@@ -6,7 +6,9 @@ import { findActiveSkippableMarker, mergeTimelineMarkers } from "./timelineMarke
 import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
 import {
   buildStremioLibraryPutItem,
+  computeSafeResumeSecs,
   findNextEpisode,
+  isNextEpisodePendingRaw,
   normalizeLibraryTimeSec,
   parseVideoId,
 } from "./stremio";
@@ -229,5 +231,61 @@ describe("Updater Semver", () => {
     expect(compareSemver("1.0.16", "v1.0.16")).toBe(0);
     expect(compareSemver("1.0.15", "1.0.16")).toBe(-1);
     expect(compareSemver("1.1.0", "1.0.99")).toBe(1);
+  });
+});
+
+describe("Playback & Continue Watching Stress Cases", () => {
+  it("crosses season boundary and ignores Season 0 specials in findNextEpisode", () => {
+    const videos = [
+      { id: "tt1:0:1", season: 0, episode: 1, title: "Special" },
+      { id: "tt1:2:1", season: 2, episode: 1, title: "S2E1", released: "2020-01-01T00:00:00.000Z" },
+      { id: "tt1:1:10", season: 1, episode: 10, title: "S1 Finale", released: "2019-01-01T00:00:00.000Z" },
+      { id: "tt1:0:2", season: 0, episode: 2, title: "Special 2" },
+    ];
+    expect(findNextEpisode(videos, "tt1:1:10")?.id).toBe("tt1:2:1");
+    expect(findNextEpisode(videos, "tt1:2:1")).toBeNull();
+  });
+
+  it("skips unreleased future episodes when onlyAired=true", () => {
+    const videos = [
+      { id: "tt1:1:10", season: 1, episode: 10, released: "2020-01-01T00:00:00.000Z" },
+      { id: "tt1:2:1", season: 2, episode: 1, released: "2099-01-01T00:00:00.000Z" },
+    ];
+    expect(findNextEpisode(videos, "tt1:1:10", true)).toBeNull();
+    expect(findNextEpisode(videos, "tt1:1:10", false)?.id).toBe("tt1:2:1");
+  });
+
+  it("marks nextEpisodePending (1ms offset) for series and finished (0ms) for movies", () => {
+    const seriesPut = buildStremioLibraryPutItem(undefined, {
+      id: "tt1",
+      type: "series",
+      name: "South Park",
+      durationSec: 1320,
+      videoId: "tt1:2:1",
+      nextEpisodePending: true,
+    });
+    expect(seriesPut.state.timeOffset).toBe(1);
+    expect(seriesPut.state.video_id).toBe("tt1:2:1");
+    expect(isNextEpisodePendingRaw(seriesPut)).toBe(true);
+
+    const moviePut = buildStremioLibraryPutItem(undefined, {
+      id: "tt2",
+      type: "movie",
+      name: "Inception",
+      durationSec: 7200,
+      videoId: "tt2",
+      finished: true,
+    });
+    expect(moviePut.state.timeOffset).toBe(0);
+    expect(moviePut.state.flaggedWatched).toBe(1);
+    expect(isNextEpisodePendingRaw(moviePut)).toBe(false);
+  });
+
+  it("never resumes at the very end of a stream or across mismatched episodes", () => {
+    expect(computeSafeResumeSecs({ timeOffset: 1310, duration: 1320, videoId: "tt1:1:1" }, "tt1:1:1")).toBe(0);
+    expect(computeSafeResumeSecs({ timeOffset: 1200, duration: 1320, videoId: "tt1:1:1" }, "tt1:1:1")).toBe(0);
+    expect(computeSafeResumeSecs({ timeOffset: 400, duration: 1320, videoId: "tt1:1:1" }, "tt1:1:2")).toBe(0);
+    expect(computeSafeResumeSecs({ timeOffset: 400, duration: 1320, videoId: "tt1:1:1", nextEpisodePending: true }, "tt1:1:1")).toBe(0);
+    expect(computeSafeResumeSecs({ timeOffset: 400, duration: 1320, videoId: "tt1:1:1" }, "tt1:1:1")).toBe(400);
   });
 });

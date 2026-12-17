@@ -23,6 +23,7 @@ import {
 } from "./services/profiles";
 import {
   buildStremioLibraryPutItem,
+  computeSafeResumeSecs,
   DEFAULT_CINEMETA_ADDON,
   fetchAddonManifest,
   fetchCatalog,
@@ -31,6 +32,7 @@ import {
   findNextEpisode,
   getAddons,
   getLibrary,
+  isNextEpisodePendingRaw,
   normalizeLibraryTimeSec,
   parseVideoId,
   saveLibraryItem,
@@ -161,6 +163,7 @@ export const App: React.FC = () => {
   const sessionRef = useRef<PlaybackSession | null>(null);
   const timePosRef = useRef(0);
   const durationRef = useRef(0);
+  const eofHandledRef = useRef(false);
   const stallTimerRef = useRef<number | undefined>(undefined);
   const bufferCountRef = useRef(0);
   const rawLibraryMapRef = useRef<Map<string, any>>(new Map());
@@ -216,6 +219,7 @@ export const App: React.FC = () => {
             const rawOffset = Number(x.state?.timeOffset || 0);
             const rawDur = Number(x.state?.duration || 0);
             const { timeOffsetSec, durationSec } = normalizeLibraryTimeSec(rawOffset, rawDur);
+            const pendingNext = isNextEpisodePendingRaw(x);
             return {
               id: x._id,
               type: x.type || "movie",
@@ -223,16 +227,24 @@ export const App: React.FC = () => {
               poster: x.poster,
               background: x.background,
               releaseInfo: x.year ? String(x.year) : undefined,
-              _progress:
-                timeOffsetSec >= 5 && durationSec > 0
-                  ? {
-                      timeOffset: timeOffsetSec,
-                      duration: durationSec,
-                      videoId: x.state?.video_id,
-                      season: parsed.season,
-                      episode: parsed.episode,
-                    }
-                  : undefined,
+              _progress: pendingNext
+                ? {
+                    timeOffset: 0,
+                    duration: durationSec,
+                    videoId: x.state?.video_id,
+                    season: parsed.season,
+                    episode: parsed.episode,
+                    nextEpisodePending: true,
+                  }
+                : timeOffsetSec >= 5 && durationSec > 0
+                ? {
+                    timeOffset: timeOffsetSec,
+                    duration: durationSec,
+                    videoId: x.state?.video_id,
+                    season: parsed.season,
+                    episode: parsed.episode,
+                  }
+                : undefined,
             };
           };
 
@@ -249,7 +261,9 @@ export const App: React.FC = () => {
             .filter(
               (m) =>
                 m._progress &&
-                m._progress.timeOffset / m._progress.duration < 0.92
+                (m._progress.nextEpisodePending ||
+                  (m._progress.duration > 0 &&
+                    m._progress.timeOffset / m._progress.duration < 0.9))
             );
 
           if (!cancelled) {
@@ -411,6 +425,10 @@ export const App: React.FC = () => {
         currentIdx: idx,
         startSecs: resumeSecs,
       };
+      timePosRef.current = resumeSecs;
+      durationRef.current = 0;
+      eofHandledRef.current = false;
+      setPaused(false);
       setSession(updated);
       setTimePos(resumeSecs);
       setDuration(0);
@@ -459,10 +477,7 @@ export const App: React.FC = () => {
     async (item: MetaPreview, videoId?: string, episodeLabel?: string) => {
       if (!activeProfile) return;
       const targetId = videoId || item._progress?.videoId || item.id;
-      const resumeSecs =
-        item._progress && (!videoId || videoId === item._progress.videoId)
-          ? Math.floor(item._progress.timeOffset)
-          : 0;
+      const resumeSecs = computeSafeResumeSecs(item._progress, targetId);
       const parsedEp = parseVideoId(targetId);
       const fallbackSub =
         episodeLabel ||
@@ -561,19 +576,49 @@ export const App: React.FC = () => {
     [activeProfile, addons]
   );
 
-  const persistPlaybackProgress = useCallback(async () => {
+  const persistPlaybackProgress = useCallback(async (ended = false) => {
     const cur = sessionRef.current;
-    if (!cur || !activeProfile || durationRef.current <= 30 || timePosRef.current < 5) return;
+    if (!cur || !activeProfile || durationRef.current <= 30) return;
+    const effectiveOffset = ended ? Math.floor(durationRef.current) : Math.floor(timePosRef.current);
+    if (!ended && effectiveOffset < 5) return;
 
-    const parsed = parseVideoId(cur.videoId);
-    const updatedProgress = {
-      timeOffset: Math.floor(timePosRef.current),
-      duration: Math.floor(durationRef.current),
-      videoId: cur.videoId,
-      season: parsed.season,
-      episode: parsed.episode,
+    const durSec = Math.floor(durationRef.current);
+    const ratio = durSec > 0 ? effectiveOffset / durSec : 0;
+    const isFinished = ended || ratio >= 0.9;
+
+    let nextEp: ReturnType<typeof findNextEpisode> = null;
+    if (isFinished && cur.item.type !== "movie") {
+      try {
+        const meta = await fetchMeta(addons, cur.item.type, cur.item.id);
+        if (meta?.videos) {
+          nextEp = findNextEpisode(meta.videos, cur.videoId, false);
+        }
+      } catch {
+        // ignore meta lookup failure
+      }
+    }
+
+    const parsed = parseVideoId(nextEp ? nextEp.id : cur.videoId);
+    const updatedProgress = nextEp
+      ? {
+          timeOffset: 0,
+          duration: durSec,
+          videoId: nextEp.id,
+          season: nextEp.season ?? parsed.season,
+          episode: nextEp.episode ?? nextEp.number ?? parsed.episode,
+          nextEpisodePending: true,
+        }
+      : {
+          timeOffset: isFinished ? 0 : effectiveOffset,
+          duration: durSec,
+          videoId: cur.videoId,
+          season: parsed.season,
+          episode: parsed.episode,
+        };
+    const updatedItem: MetaPreview = {
+      ...cur.item,
+      _progress: isFinished && !nextEp ? undefined : updatedProgress,
     };
-    const updatedItem: MetaPreview = { ...cur.item, _progress: updatedProgress };
 
     const existingRaw = rawLibraryMapRef.current.get(cur.item.id);
     const putObj = buildStremioLibraryPutItem(existingRaw, {
@@ -582,9 +627,11 @@ export const App: React.FC = () => {
       name: cur.item.name,
       poster: cur.item.poster,
       background: cur.item.background,
-      timeOffsetSec: updatedProgress.timeOffset,
-      durationSec: updatedProgress.duration,
-      videoId: cur.videoId,
+      timeOffsetSec: isFinished ? 0 : effectiveOffset,
+      durationSec: durSec,
+      videoId: nextEp ? nextEp.id : cur.videoId,
+      nextEpisodePending: Boolean(nextEp),
+      finished: isFinished && !nextEp,
     });
     rawLibraryMapRef.current.set(cur.item.id, putObj);
 
@@ -599,16 +646,18 @@ export const App: React.FC = () => {
       return next;
     });
     setContinueWatching((prev) => {
-      const ratio = updatedProgress.timeOffset / updatedProgress.duration;
       const filtered = prev.filter((x) => x.id !== cur.item.id);
-      return ratio < 0.92 ? [updatedItem, ...filtered] : filtered;
+      if (nextEp || (!isFinished && ratio < 0.9)) {
+        return [updatedItem, ...filtered];
+      }
+      return filtered;
     });
     setSelectedItem((prev) => (prev && prev.id === cur.item.id ? updatedItem : prev));
 
     if (activeProfile.authKey) {
       await saveLibraryItem(activeProfile.authKey, putObj).catch(() => {});
     }
-  }, [activeProfile]);
+  }, [activeProfile, addons]);
 
   // Periodic 20s progress sync so closing the window directly still saves Continue Watching
   useEffect(() => {
@@ -619,10 +668,12 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [session?.videoId, persistPlaybackProgress]);
 
-  const stopPlayback = useCallback(async () => {
+  const stopPlayback = useCallback(async (skipSave = false) => {
     if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
-    const savePromise = persistPlaybackProgress();
+    const savePromise = skipSave ? Promise.resolve() : persistPlaybackProgress(false);
     // Clear player UI immediately so returning to menu is instant
+    timePosRef.current = 0;
+    durationRef.current = 0;
     setSession(null);
     setFailoverBanner(null);
     setLowerQualityOffer(null);
@@ -633,6 +684,29 @@ export const App: React.FC = () => {
     }
     await Promise.allSettled([savePromise, mpvApi.stop()]);
   }, [activeProfile, persistPlaybackProgress]);
+
+  const handleEndOfFile = useCallback(async () => {
+    const cur = sessionRef.current;
+    if (!cur || eofHandledRef.current || durationRef.current <= 30) return;
+    eofHandledRef.current = true;
+    await persistPlaybackProgress(true);
+    if (cur.item.type !== "movie") {
+      try {
+        const meta = await fetchMeta(addons, cur.item.type, cur.item.id);
+        const nextEp = meta?.videos ? findNextEpisode(meta.videos, cur.videoId, true) : null;
+        if (nextEp) {
+          const label = `S${nextEp.season ?? 1} · E${nextEp.episode ?? nextEp.number ?? 1}${
+            nextEp.title || nextEp.name ? ` — ${nextEp.title || nextEp.name}` : ""
+          }`;
+          await playItem({ ...cur.item, _progress: undefined }, nextEp.id, label);
+          return;
+        }
+      } catch {
+        // fall through to stopPlayback
+      }
+    }
+    await stopPlayback(true);
+  }, [addons, persistPlaybackProgress, playItem, stopPlayback]);
 
   // Subscribe to mpv events & properties
   useEffect(() => {
@@ -670,6 +744,20 @@ export const App: React.FC = () => {
         } else if (name === "duration" && typeof value === "number") {
           durationRef.current = value;
           setDuration(value);
+          const cur = sessionRef.current;
+          if (
+            cur &&
+            cur.startSecs === 0 &&
+            value > 60 &&
+            timePosRef.current > 30 &&
+            (timePosRef.current / value >= 0.9 || value - timePosRef.current <= 15)
+          ) {
+            timePosRef.current = 0;
+            setTimePos(0);
+            mpvApi.command(["seek", "0", "absolute"]);
+          }
+        } else if (name === "eof-reached" && Boolean(value)) {
+          void handleEndOfFile();
         } else if (name === "pause") {
           setPaused(Boolean(value));
         } else if (name === "paused-for-cache") {
@@ -727,6 +815,8 @@ export const App: React.FC = () => {
           }
           setFailoverBanner(null);
           syncRtxState();
+        } else if (ev.event === "end-file" && ev.reason === 0) {
+          void handleEndOfFile();
         } else if (ev.event === "end-file" && ev.reason === 4) {
           // reason 4 = MPV_END_FILE_REASON_ERROR -> auto-failover!
           const cur = sessionRef.current;
@@ -789,7 +879,7 @@ export const App: React.FC = () => {
       unlistenEv?.();
       unlistenDrop?.();
     };
-  }, [startStreamAt]);
+  }, [startStreamAt, handleEndOfFile]);
 
   const handleOpenLocalFilePrompt = async () => {
     const picked = await desktopApi.pickMediaFile();
@@ -1041,9 +1131,7 @@ export const App: React.FC = () => {
           onPick={(idx) => {
             const modal = sourcesModal;
             setSourcesModal(null);
-            const resumeSecs = modal.item._progress?.timeOffset
-              ? Math.floor(modal.item._progress.timeOffset)
-              : 0;
+            const resumeSecs = computeSafeResumeSecs(modal.item._progress, modal.videoId);
             const sess: PlaybackSession = {
               item: modal.item,
               videoId: modal.videoId,
@@ -1087,7 +1175,7 @@ export const App: React.FC = () => {
             startStreamAt(session, idx, Math.floor(timePosRef.current));
           }}
           onUpdateSettings={handleUpdateSettings}
-          onBack={stopPlayback}
+          onBack={() => stopPlayback(false)}
           isFullscreen={isFullscreen}
           onToggleFullscreen={toggleFullscreen}
           onNextEpisode={

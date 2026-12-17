@@ -3,6 +3,7 @@ use serde::Serialize;
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
@@ -153,6 +154,7 @@ unsafe impl Sync for MpvInner {}
 pub struct MpvEngine {
     inner: Mutex<Option<MpvInner>>,
     status: Mutex<MpvStatus>,
+    auto_unpause_on_load: Arc<AtomicBool>,
 }
 
 pub fn resolve_portable_config() -> PathBuf {
@@ -206,6 +208,7 @@ impl MpvEngine {
                 version: None,
                 error: None,
             }),
+            auto_unpause_on_load: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -239,6 +242,8 @@ impl MpvEngine {
         set_opt("idle", "yes");
         set_opt("keep-open", "yes");
         set_opt("osc", "no");
+        set_opt("save-position-on-quit", "no");
+        set_opt("resume-playback", "no");
         set_opt("input-default-bindings", "yes");
         set_opt("input-vo-keyboard", "yes");
 
@@ -321,6 +326,7 @@ impl MpvEngine {
 
         // Dedicated event thread
         let handle_usize = handle as usize;
+        let auto_unpause = self.auto_unpause_on_load.clone();
         std::thread::spawn(move || {
             let h = handle_usize as *mut c_void;
             let mut last_time_pos: Option<(Instant, f64)> = None;
@@ -347,6 +353,11 @@ impl MpvEngine {
                         );
                     }
                     MPV_EVENT_FILE_LOADED => {
+                        if auto_unpause.swap(false, Ordering::SeqCst) {
+                            let c_pause = CString::new("pause").unwrap();
+                            let c_no = CString::new("no").unwrap();
+                            unsafe { (api.mpv_set_property_string)(h, c_pause.as_ptr(), c_no.as_ptr()) };
+                        }
                         let _ = app.emit(
                             "mpv:event",
                             MpvEventPayload {
@@ -630,6 +641,7 @@ pub async fn mpv_load(
         }
         eng.set_visible(true);
         eng.resize_child();
+        eng.auto_unpause_on_load.store(true, Ordering::SeqCst);
         let _ = eng.set_property("pause", "no");
         let res = eng.command(&["loadfile", &url, "replace"]);
         let _ = eng.set_property("pause", "no");
