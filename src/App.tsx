@@ -44,8 +44,10 @@ import {
   rankStreams,
 } from "./services/streamsResolver";
 import {
+  autoOutroWindowMs,
   fetchIntroDbSegments,
   mergeTimelineMarkers,
+  shouldAutoSkipOutro,
   type MkvChapter,
 } from "./services/timelineMarkers";
 import type {
@@ -165,6 +167,8 @@ export const App: React.FC = () => {
   const timePosRef = useRef(0);
   const durationRef = useRef(0);
   const eofHandledRef = useRef(false);
+  const introDbResolvedRef = useRef(false);
+  const outroAutoSkippedRef = useRef(false);
   const stallTimerRef = useRef<number | undefined>(undefined);
   const bufferCountRef = useRef(0);
   const rawLibraryMapRef = useRef<Map<string, any>>(new Map());
@@ -431,6 +435,8 @@ export const App: React.FC = () => {
       timePosRef.current = resumeSecs;
       durationRef.current = 0;
       eofHandledRef.current = false;
+      introDbResolvedRef.current = false;
+      outroAutoSkippedRef.current = false;
       setPaused(false);
       setSession(updated);
       setTimePos(resumeSecs);
@@ -518,23 +524,27 @@ export const App: React.FC = () => {
       const parts = targetId.split(":");
       const season = parts.length >= 3 ? parseInt(parts[1], 10) : undefined;
       const episode = parts.length >= 3 ? parseInt(parts[2], 10) : undefined;
-      fetchIntroDbSegments(item.id, season, episode).then(({ segments, outroAtMs }) => {
-        setMarkers(mergeTimelineMarkers(mkvChapters, segments, outroAtMs, durationRef.current * 1000));
-        const introSeg = segments.find((s) => /intro|op/i.test(s.label));
-        const recapSeg = segments.find((s) => /recap/i.test(s.label));
-        const outroSeg = segments.find((s) => /outro|ed|credits/i.test(s.label));
-        const payload: Record<string, { start_sec: number; end_sec: number }> = {};
-        if (introSeg) payload.intro = { start_sec: introSeg.startMs / 1000, end_sec: introSeg.endMs / 1000 };
-        if (recapSeg) payload.recap = { start_sec: recapSeg.startMs / 1000, end_sec: recapSeg.endMs / 1000 };
-        if (outroSeg) {
-          payload.outro = { start_sec: outroSeg.startMs / 1000, end_sec: outroSeg.endMs / 1000 };
-        } else if (outroAtMs && durationRef.current > 0) {
-          payload.outro = { start_sec: outroAtMs / 1000, end_sec: Math.max(outroAtMs / 1000 + 5, durationRef.current - 1) };
-        }
-        if (Object.keys(payload).length > 0) {
-          mpvApi.command(["script-message", "introdb-segments", JSON.stringify(payload)]);
-        }
-      });
+      fetchIntroDbSegments(item.id, season, episode)
+        .then(({ segments, outroAtMs }) => {
+          setMarkers(mergeTimelineMarkers(mkvChapters, segments, outroAtMs, durationRef.current * 1000));
+          const introSeg = segments.find((s) => /intro|op/i.test(s.label));
+          const recapSeg = segments.find((s) => /recap/i.test(s.label));
+          const outroSeg = segments.find((s) => /outro|ed|credits/i.test(s.label));
+          const payload: Record<string, { start_sec: number; end_sec: number }> = {};
+          if (introSeg) payload.intro = { start_sec: introSeg.startMs / 1000, end_sec: introSeg.endMs / 1000 };
+          if (recapSeg) payload.recap = { start_sec: recapSeg.startMs / 1000, end_sec: recapSeg.endMs / 1000 };
+          if (outroSeg) {
+            payload.outro = { start_sec: outroSeg.startMs / 1000, end_sec: outroSeg.endMs / 1000 };
+          } else if (outroAtMs && durationRef.current > 0) {
+            payload.outro = { start_sec: outroAtMs / 1000, end_sec: Math.max(outroAtMs / 1000 + 5, durationRef.current - 1) };
+          }
+          if (Object.keys(payload).length > 0) {
+            mpvApi.command(["script-message", "introdb-segments", JSON.stringify(payload)]);
+          }
+        })
+        .finally(() => {
+          introDbResolvedRef.current = true;
+        });
 
       const newSess: PlaybackSession = {
         item,
@@ -721,6 +731,34 @@ export const App: React.FC = () => {
     }
     await stopPlayback(true);
   }, [addons, persistPlaybackProgress, playItem, stopPlayback]);
+
+  // Auto-skip outros/credits on series (Netflix-style binge or Always, verified or automatic window)
+  useEffect(() => {
+    if (!session || !activeProfile || session.item.type !== "series") return;
+    if (outroAutoSkippedRef.current || eofHandledRef.current || duration <= 180) return;
+
+    const credits = markers.find((m) => m.type === "credits" && m.timeMs > 60_000);
+    const decision = shouldAutoSkipOutro({
+      alwaysSkip: activeProfile.settings.autoSkipOutro,
+      bingeSkip: activeProfile.settings.autoSkipOutroBinge !== false,
+      isBinge: Boolean(session.isBinge),
+      mode: activeProfile.settings.autoSkipOutroMode ?? "verified_only",
+      hasVerifiedOutro: Boolean(credits),
+      hasNextEpisode: true,
+    });
+
+    if (decision === "verified" && credits && timePos * 1000 >= credits.timeMs) {
+      outroAutoSkippedRef.current = true;
+      void handleEndOfFile();
+    } else if (
+      decision === "auto" &&
+      introDbResolvedRef.current &&
+      (duration - timePos) * 1000 <= autoOutroWindowMs(duration * 1000)
+    ) {
+      outroAutoSkippedRef.current = true;
+      void handleEndOfFile();
+    }
+  }, [session?.videoId, session?.isBinge, timePos, duration, markers, activeProfile?.settings, handleEndOfFile]);
 
   // Subscribe to mpv events & properties
   useEffect(() => {

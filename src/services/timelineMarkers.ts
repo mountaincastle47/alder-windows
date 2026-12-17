@@ -124,6 +124,25 @@ export function shouldAutoSkipIntro(opts: {
   return opts.mode === "verified_and_auto" ? "auto" : "none";
 }
 
+export function autoOutroWindowMs(durationMs: number): number {
+  return Math.min(90_000, Math.max(30_000, Math.round(durationMs * 0.04)));
+}
+
+export function shouldAutoSkipOutro(opts: {
+  alwaysSkip?: boolean;
+  bingeSkip?: boolean;
+  isBinge?: boolean;
+  mode?: AutoSkipMode;
+  hasVerifiedOutro: boolean;
+  hasNextEpisode: boolean;
+}): "verified" | "auto" | "none" {
+  if (!opts.hasNextEpisode) return "none";
+  const active = Boolean(opts.alwaysSkip) || (opts.bingeSkip !== false && Boolean(opts.isBinge));
+  if (!active) return "none";
+  if (opts.hasVerifiedOutro) return "verified";
+  return opts.mode === "verified_and_auto" ? "auto" : "none";
+}
+
 export function findActiveSkippableMarker(
   markers: TimelineMarker[],
   timeMs: number

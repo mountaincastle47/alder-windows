@@ -373,6 +373,51 @@ export const SettingsPage: React.FC<Props> = ({
 
           <div className="setting-row">
             <div>
+              <div style={{ fontWeight: 600 }}>Auto-Skip Outros When Binge-Watching</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Netflix-style: automatically jump to the next episode when credits start during a binge
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.autoSkipOutroBinge !== false}
+              onChange={(e) => onUpdateSettings({ autoSkipOutroBinge: e.target.checked })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Always Auto-Skip Outros</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Automatically advance to the next episode on credits even on the first episode
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(s.autoSkipOutro)}
+              onChange={(e) => onUpdateSettings({ autoSkipOutro: e.target.checked })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Auto-Skip Outro Source</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Choose verified IntroDB/chapters only, or also use automatic end-credits detection
+              </div>
+            </div>
+            <select
+              className="select-field"
+              value={s.autoSkipOutroMode ?? "verified_only"}
+              onChange={(e) => onUpdateSettings({ autoSkipOutroMode: e.target.value as AutoSkipMode })}
+            >
+              <option value="verified_only">Verified Outros Only (IntroDB &amp; Chapters)</option>
+              <option value="verified_and_auto">Verified + Automatic Detection</option>
+            </select>
+          </div>
+
+          <div className="setting-row">
+            <div>
               <div style={{ fontWeight: 600 }}>Show Skip Intro / Outro Notifications</div>
               <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
                 Display Stremio-Kai skip prompts during playback (Tab still works manually)

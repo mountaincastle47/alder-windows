@@ -34,6 +34,9 @@ export interface ProfileSettings {
   autoSkipIntro?: boolean;
   autoSkipBinge?: boolean;
   autoSkipMode?: AutoSkipMode;
+  autoSkipOutro?: boolean;
+  autoSkipOutroBinge?: boolean;
+  autoSkipOutroMode?: AutoSkipMode;
   showSkipNotifications?: boolean;
   streamingServerUrl: string;
   firstRunDone: boolean;

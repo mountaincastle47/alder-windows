@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TtlCache } from "./cache";
 import { compareSemver } from "./updater";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
-import { findActiveSkippableMarker, mergeTimelineMarkers, shouldAutoSkipIntro } from "./timelineMarkers";
+import { autoOutroWindowMs, findActiveSkippableMarker, mergeTimelineMarkers, shouldAutoSkipIntro, shouldAutoSkipOutro } from "./timelineMarkers";
 import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
 import {
   buildStremioLibraryPutItem,
@@ -415,5 +415,17 @@ describe("Binge & Verified/Auto Intro Skip Policy", () => {
     expect(shouldAutoSkipIntro({ alwaysSkip: false, bingeSkip: true, isBinge: true, mode: "verified_only", hasVerifiedIntro: false })).toBe("none");
     expect(shouldAutoSkipIntro({ alwaysSkip: false, bingeSkip: true, isBinge: true, mode: "verified_and_auto", hasVerifiedIntro: false })).toBe("auto");
     expect(shouldAutoSkipIntro({ alwaysSkip: true, bingeSkip: false, isBinge: false, mode: "verified_and_auto", hasVerifiedIntro: true })).toBe("verified");
+  });
+
+  it("supports binge & always outro auto-skip with verified-only vs automatic fallback", () => {
+    expect(shouldAutoSkipOutro({ alwaysSkip: false, bingeSkip: true, isBinge: false, mode: "verified_only", hasVerifiedOutro: true, hasNextEpisode: true })).toBe("none");
+    expect(shouldAutoSkipOutro({ alwaysSkip: false, bingeSkip: true, isBinge: true, mode: "verified_only", hasVerifiedOutro: true, hasNextEpisode: true })).toBe("verified");
+    expect(shouldAutoSkipOutro({ alwaysSkip: true, bingeSkip: false, isBinge: false, mode: "verified_only", hasVerifiedOutro: true, hasNextEpisode: true })).toBe("verified");
+    expect(shouldAutoSkipOutro({ alwaysSkip: false, bingeSkip: true, isBinge: true, mode: "verified_only", hasVerifiedOutro: false, hasNextEpisode: true })).toBe("none");
+    expect(shouldAutoSkipOutro({ alwaysSkip: false, bingeSkip: true, isBinge: true, mode: "verified_and_auto", hasVerifiedOutro: false, hasNextEpisode: true })).toBe("auto");
+    expect(shouldAutoSkipOutro({ alwaysSkip: true, bingeSkip: true, isBinge: true, mode: "verified_and_auto", hasVerifiedOutro: true, hasNextEpisode: false })).toBe("none");
+    expect(autoOutroWindowMs(1_320_000)).toBe(52_800);
+    expect(autoOutroWindowMs(300_000)).toBe(30_000);
+    expect(autoOutroWindowMs(3_600_000)).toBe(90_000);
   });
 });
