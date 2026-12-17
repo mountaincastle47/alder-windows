@@ -238,6 +238,49 @@ export const SettingsPage: React.FC<Props> = ({
             />
           </div>
 
+          <div className="setting-row" style={{ gap: 16, flexWrap: "wrap" }}>
+            <div style={{ minWidth: 240 }}>
+              <div style={{ fontWeight: 600 }}>Subtitle Vertical Position</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                0% = Top of screen, 100% = Bottom edge · Shift+Up/Down while watching
+              </div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={s.subPos ?? 92}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  onUpdateSettings({ subPos: v });
+                  mpvApi.setProperty("sub-pos", String(v));
+                }}
+                style={{ width: 140, accentColor: "#f3f4f7", cursor: "pointer" }}
+              />
+              <span style={{ fontSize: 13, minWidth: 40, textAlign: "right" }}>{s.subPos ?? 92}%</span>
+              {[
+                { label: "Top", val: 8 },
+                { label: "Raised", val: 85 },
+                { label: "Default", val: 92 },
+                { label: "Bottom", val: 100 },
+              ].map((p) => (
+                <button
+                  key={p.label}
+                  className={`tab-btn ${(s.subPos ?? 92) === p.val ? "active" : ""}`}
+                  style={{ padding: "4px 10px", fontSize: 12 }}
+                  onClick={() => {
+                    onUpdateSettings({ subPos: p.val });
+                    mpvApi.setProperty("sub-pos", String(p.val));
+                  }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="setting-row">
             <div>
               <div style={{ fontWeight: 600 }}>Auto-Skip Detected Intros / Outros</div>

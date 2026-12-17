@@ -61,7 +61,7 @@ Alder for Windows unifies the calm living-room UX of **Alder**, the native Windo
 |---|---|
 | `Space` / `K` | Play / Pause |
 | `Left` / `Right` / `J` / `L` | Seek -10s / +10s (`Shift` for ±30s) |
-| `Up` / `Down` | Volume ±5% |
+| `Up` / `Down` | Volume ±5% (`Shift+Up` / `Shift+Down` for Subtitle Position) |
 | `M` | Mute / Unmute |
 | `F` or Double-click | Toggle Fullscreen |
 | `F11` | Toggle App Fullscreen (works in menus & player) |

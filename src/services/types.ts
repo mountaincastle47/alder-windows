@@ -25,6 +25,9 @@ export interface ProfileSettings {
   audioLangs: string;
   subLangs: string;
   rejectSubWords: string;
+  subPos?: number;
+  subScale?: number;
+  subColor?: string;
   autoSkipIntro?: boolean;
   showSkipNotifications?: boolean;
   streamingServerUrl: string;

@@ -100,9 +100,14 @@ export const PlayerOverlay: React.FC<Props> = ({
   const [drawer, setDrawer] = useState<"none" | "audio" | "video" | "sources">("none");
   const [hoverTime, setHoverTime] = useState<{ x: number; sec: number; marker?: string } | null>(null);
   const [subDelay, setSubDelay] = useState(0);
-  const [subScale, setSubScale] = useState(1.0);
-  const [subPos, setSubPos] = useState(95);
-  const [subColor, setSubColor] = useState("#FFFFFF");
+  const subPos = settings.subPos ?? 92;
+  const subScale = settings.subScale ?? 1.0;
+  const subColor = settings.subColor ?? "#FFFFFF";
+  const setSubtitlePos = (val: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(val)));
+    onUpdateSettings({ subPos: clamped });
+    mpvApi.setProperty("sub-pos", String(clamped));
+  };
   const [now, setNow] = useState(() => new Date());
   const hideTimer = useRef<number | undefined>(undefined);
   const lastThumbRef = useRef(0);
@@ -212,10 +217,18 @@ export const PlayerOverlay: React.FC<Props> = ({
         mpvApi.command(["seek", e.shiftKey ? "30" : "10", "relative"]);
       } else if (e.code === "ArrowUp" || e.key === "ArrowUp") {
         e.preventDefault();
-        mpvApi.setProperty("volume", String(Math.min(150, Math.round(volume + 5))));
+        if (e.shiftKey) {
+          setSubtitlePos(subPos - 2);
+        } else {
+          mpvApi.setProperty("volume", String(Math.min(150, Math.round(volume + 5))));
+        }
       } else if (e.code === "ArrowDown" || e.key === "ArrowDown") {
         e.preventDefault();
-        mpvApi.setProperty("volume", String(Math.max(0, Math.round(volume - 5))));
+        if (e.shiftKey) {
+          setSubtitlePos(subPos + 2);
+        } else {
+          mpvApi.setProperty("volume", String(Math.max(0, Math.round(volume - 5))));
+        }
       } else if (e.code === "KeyM" || key === "m") {
         mpvApi.command(["cycle", "mute"]);
       } else if (e.code === "KeyF" || key === "f") {
@@ -506,7 +519,7 @@ export const PlayerOverlay: React.FC<Props> = ({
                 style={{ padding: "4px 10px" }}
                 onClick={() => {
                   const next = Math.max(0.5, +(subScale - 0.1).toFixed(1));
-                  setSubScale(next);
+                  onUpdateSettings({ subScale: next });
                   mpvApi.setProperty("sub-scale", String(next));
                 }}
               >
@@ -518,7 +531,7 @@ export const PlayerOverlay: React.FC<Props> = ({
                 style={{ padding: "4px 10px" }}
                 onClick={() => {
                   const next = Math.min(2.0, +(subScale + 0.1).toFixed(1));
-                  setSubScale(next);
+                  onUpdateSettings({ subScale: next });
                   mpvApi.setProperty("sub-scale", String(next));
                 }}
               >
@@ -527,32 +540,39 @@ export const PlayerOverlay: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="setting-row">
-            <span style={{ fontSize: 13 }}>Subtitle Position</span>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <button
-                className="btn-secondary"
-                style={{ padding: "4px 10px" }}
-                onClick={() => {
-                  const next = Math.max(70, subPos - 5);
-                  setSubPos(next);
-                  mpvApi.setProperty("sub-pos", String(next));
-                }}
-              >
-                Up
-              </button>
-              <span style={{ fontSize: 12.5, minWidth: 42, textAlign: "center" }}>{subPos}%</span>
-              <button
-                className="btn-secondary"
-                style={{ padding: "4px 10px" }}
-                onClick={() => {
-                  const next = Math.min(100, subPos + 5);
-                  setSubPos(next);
-                  mpvApi.setProperty("sub-pos", String(next));
-                }}
-              >
-                Down
-              </button>
+          <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontSize: 13 }}>Subtitle Position (Top → Bottom)</span>
+              <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                {subPos <= 20 ? "Top" : subPos <= 60 ? "Middle" : subPos <= 94 ? "Raised" : "Bottom"} · {subPos}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={subPos}
+              onChange={(e) => setSubtitlePos(Number(e.target.value))}
+              style={{ width: "100%", accentColor: "#f3f4f7", cursor: "pointer" }}
+            />
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {[
+                { label: "Top", val: 8 },
+                { label: "Upper", val: 25 },
+                { label: "Raised", val: 85 },
+                { label: "Default", val: 92 },
+                { label: "Bottom", val: 100 },
+              ].map((p) => (
+                <button
+                  key={p.label}
+                  className={`tab-btn ${subPos === p.val ? "active" : ""}`}
+                  style={{ padding: "3px 9px", fontSize: 11.5 }}
+                  onClick={() => setSubtitlePos(p.val)}
+                >
+                  {p.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -562,7 +582,7 @@ export const PlayerOverlay: React.FC<Props> = ({
               className="select-field"
               value={subColor}
               onChange={(e) => {
-                setSubColor(e.target.value);
+                onUpdateSettings({ subColor: e.target.value });
                 mpvApi.setProperty("sub-color", e.target.value);
               }}
             >

@@ -360,6 +360,9 @@ export const App: React.FC = () => {
   const applySettingsToMpv = useCallback((s: ProfileSettings) => {
     mpvApi.setProperty("alang", s.audioLangs);
     mpvApi.setProperty("slang", s.subLangs);
+    mpvApi.setProperty("sub-pos", String(s.subPos ?? 92));
+    mpvApi.setProperty("sub-scale", String(s.subScale ?? 1.0));
+    mpvApi.setProperty("sub-color", s.subColor || "#FFFFFF");
     desktopApi.writeSmartTrackPrefs(s.audioLangs, s.subLangs, s.rejectSubWords);
     mpvApi.command([
       "script-message",
