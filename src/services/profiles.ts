@@ -36,6 +36,8 @@ export function defaultSettings(): ProfileSettings {
     audioLangs: "eng,en,jpn,ja,und",
     subLangs: "eng,en",
     rejectSubWords: "signs,songs,forced",
+    autoSkipIntro: false,
+    showSkipNotifications: true,
     streamingServerUrl: "http://127.0.0.1:11470",
     firstRunDone: false,
   };

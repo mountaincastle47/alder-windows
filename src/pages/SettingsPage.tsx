@@ -3,6 +3,7 @@ import { FolderOpen, Trash2 } from "lucide-react";
 import { verifyMdblistApiKey, verifyTmdbApiKey } from "../services/metadata";
 import { desktopApi, mpvApi, type DesktopBehaviorSettings, type MpvStatus } from "../services/mpv";
 import { deleteProfile } from "../services/profiles";
+import { checkForUpdate, CURRENT_VERSION, type UpdateCheckResult } from "../services/updater";
 import type {
   Anime4KPreset,
   AudioPreset,
@@ -49,6 +50,9 @@ export const SettingsPage: React.FC<Props> = ({
 
   const [nameDraft, setNameDraft] = useState(profile.name);
   const [nameSaved, setNameSaved] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateErr, setUpdateErr] = useState<string | null>(null);
 
   useEffect(() => {
     setTmdbDraft(profile.settings.tmdbApiKey);
@@ -230,6 +234,56 @@ export const SettingsPage: React.FC<Props> = ({
               onChange={(e) => {
                 onUpdateSettings({ rejectSubWords: e.target.value });
                 desktopApi.writeSmartTrackPrefs(s.audioLangs, s.subLangs, e.target.value);
+              }}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Auto-Skip Detected Intros / Outros</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Automatically skip high-confidence IntroDB / chapter intros without pressing Tab
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(s.autoSkipIntro)}
+              onChange={(e) => {
+                const next = e.target.checked;
+                onUpdateSettings({ autoSkipIntro: next });
+                mpvApi.command([
+                  "script-message",
+                  "notify-skip-config",
+                  JSON.stringify({
+                    auto_skip: next,
+                    show_notification: s.showSkipNotifications !== false,
+                  }),
+                ]);
+              }}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Show Skip Intro / Outro Notifications</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Display Stremio-Kai skip prompts during playback (Tab still works manually)
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.showSkipNotifications !== false}
+              onChange={(e) => {
+                const next = e.target.checked;
+                onUpdateSettings({ showSkipNotifications: next });
+                mpvApi.command([
+                  "script-message",
+                  "notify-skip-config",
+                  JSON.stringify({
+                    auto_skip: Boolean(s.autoSkipIntro),
+                    show_notification: next,
+                  }),
+                ]);
               }}
             />
           </div>
@@ -613,6 +667,58 @@ export const SettingsPage: React.FC<Props> = ({
               <button className="btn-secondary" onClick={() => desktopApi.openPortableConfig()}>
                 <FolderOpen size={15} /> Open portable_config
               </button>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>Alder Updates</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                  Current: v{CURRENT_VERSION}
+                  {updateResult
+                    ? updateResult.hasUpdate
+                      ? ` · Update available: v${updateResult.latestVersion}`
+                      : " · Up to date"
+                    : updateErr
+                    ? ` · ${updateErr}`
+                    : ""}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                {updateResult?.hasUpdate && (
+                  <button
+                    className="btn-primary"
+                    onClick={async () => {
+                      const targetUrl = updateResult.downloadUrl || updateResult.releaseUrl;
+                      try {
+                        const { open } = await import("@tauri-apps/plugin-shell");
+                        await open(targetUrl);
+                      } catch {
+                        window.open(targetUrl, "_blank");
+                      }
+                    }}
+                  >
+                    Download Installer
+                  </button>
+                )}
+                <button
+                  className="btn-secondary"
+                  disabled={checkingUpdate}
+                  onClick={async () => {
+                    setCheckingUpdate(true);
+                    setUpdateErr(null);
+                    try {
+                      const res = await checkForUpdate();
+                      setUpdateResult(res);
+                    } catch (err: any) {
+                      setUpdateErr(err?.message || "Could not check GitHub releases");
+                    } finally {
+                      setCheckingUpdate(false);
+                    }
+                  }}
+                >
+                  {checkingUpdate ? "Checking…" : "Check for Updates"}
+                </button>
+              </div>
             </div>
           </div>
 

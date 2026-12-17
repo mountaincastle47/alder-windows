@@ -25,6 +25,8 @@ export interface ProfileSettings {
   audioLangs: string;
   subLangs: string;
   rejectSubWords: string;
+  autoSkipIntro?: boolean;
+  showSkipNotifications?: boolean;
   streamingServerUrl: string;
   firstRunDone: boolean;
 }

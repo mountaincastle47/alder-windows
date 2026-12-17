@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { TtlCache } from "./cache";
+import { compareSemver } from "./updater";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
 import { findActiveSkippableMarker, mergeTimelineMarkers } from "./timelineMarkers";
 import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
@@ -219,5 +220,14 @@ describe("TtlCache", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Updater Semver", () => {
+  it("compares semantic versions with optional v prefix", () => {
+    expect(compareSemver("v1.0.16", "1.0.15")).toBe(1);
+    expect(compareSemver("1.0.16", "v1.0.16")).toBe(0);
+    expect(compareSemver("1.0.15", "1.0.16")).toBe(-1);
+    expect(compareSemver("1.1.0", "1.0.99")).toBe(1);
   });
 });

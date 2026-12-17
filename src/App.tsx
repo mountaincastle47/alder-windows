@@ -13,6 +13,7 @@ import { SearchPage, type SearchState } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { isTauri } from "./services/http";
 import { fetchAnimeAiringSeason, fetchAnimeScheduleToday } from "./services/metadata";
+import { checkForUpdate } from "./services/updater";
 import { desktopApi, mpvApi } from "./services/mpv";
 import {
   getActiveProfileId,
@@ -178,6 +179,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     setSearchState({ query: "", results: [], typeFilter: "all" });
   }, [activeProfile?.id]);
+
+  // Non-blocking startup update check
+  useEffect(() => {
+    checkForUpdate()
+      .then((res) => {
+        if (res.hasUpdate) {
+          showToast(`Update available: v${res.latestVersion} — open Settings → Desktop to download`);
+        }
+      })
+      .catch(() => {});
+  }, [showToast]);
 
   // Load addons, catalogs, library, and anime schedule in parallel when profile activates
   useEffect(() => {
@@ -349,6 +361,14 @@ export const App: React.FC = () => {
     mpvApi.setProperty("alang", s.audioLangs);
     mpvApi.setProperty("slang", s.subLangs);
     desktopApi.writeSmartTrackPrefs(s.audioLangs, s.subLangs, s.rejectSubWords);
+    mpvApi.command([
+      "script-message",
+      "notify-skip-config",
+      JSON.stringify({
+        auto_skip: Boolean(s.autoSkipIntro),
+        show_notification: s.showSkipNotifications !== false,
+      }),
+    ]);
     mpvApi.setAnime4K(s.anime4kPreset);
     mpvApi.setVisualProfile(s.visualProfile);
     mpvApi.setAudioPreset(s.audioPreset);

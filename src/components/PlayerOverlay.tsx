@@ -100,8 +100,18 @@ export const PlayerOverlay: React.FC<Props> = ({
   const [drawer, setDrawer] = useState<"none" | "audio" | "video" | "sources">("none");
   const [hoverTime, setHoverTime] = useState<{ x: number; sec: number; marker?: string } | null>(null);
   const [subDelay, setSubDelay] = useState(0);
+  const [subScale, setSubScale] = useState(1.0);
+  const [subPos, setSubPos] = useState(95);
+  const [subColor, setSubColor] = useState("#FFFFFF");
   const [now, setNow] = useState(() => new Date());
   const hideTimer = useRef<number | undefined>(undefined);
+  const lastThumbRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      mpvApi.command(["script-message-to", "thumbfast", "clear"]);
+    };
+  }, []);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 15_000);
@@ -487,6 +497,81 @@ export const PlayerOverlay: React.FC<Props> = ({
               </button>
             </div>
           </div>
+
+          <div className="setting-row">
+            <span style={{ fontSize: 13 }}>Subtitle Size</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                className="btn-secondary"
+                style={{ padding: "4px 10px" }}
+                onClick={() => {
+                  const next = Math.max(0.5, +(subScale - 0.1).toFixed(1));
+                  setSubScale(next);
+                  mpvApi.setProperty("sub-scale", String(next));
+                }}
+              >
+                -
+              </button>
+              <span style={{ fontSize: 12.5, minWidth: 42, textAlign: "center" }}>{subScale.toFixed(1)}x</span>
+              <button
+                className="btn-secondary"
+                style={{ padding: "4px 10px" }}
+                onClick={() => {
+                  const next = Math.min(2.0, +(subScale + 0.1).toFixed(1));
+                  setSubScale(next);
+                  mpvApi.setProperty("sub-scale", String(next));
+                }}
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <span style={{ fontSize: 13 }}>Subtitle Position</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                className="btn-secondary"
+                style={{ padding: "4px 10px" }}
+                onClick={() => {
+                  const next = Math.max(70, subPos - 5);
+                  setSubPos(next);
+                  mpvApi.setProperty("sub-pos", String(next));
+                }}
+              >
+                Up
+              </button>
+              <span style={{ fontSize: 12.5, minWidth: 42, textAlign: "center" }}>{subPos}%</span>
+              <button
+                className="btn-secondary"
+                style={{ padding: "4px 10px" }}
+                onClick={() => {
+                  const next = Math.min(100, subPos + 5);
+                  setSubPos(next);
+                  mpvApi.setProperty("sub-pos", String(next));
+                }}
+              >
+                Down
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <span style={{ fontSize: 13 }}>Subtitle Color</span>
+            <select
+              className="select-field"
+              value={subColor}
+              onChange={(e) => {
+                setSubColor(e.target.value);
+                mpvApi.setProperty("sub-color", e.target.value);
+              }}
+            >
+              <option value="#FFFFFF">White</option>
+              <option value="#FDE047">Yellow</option>
+              <option value="#67E8F9">Cyan</option>
+              <option value="#E5E7EB">Soft Gray</option>
+            </select>
+          </div>
         </div>
       )}
 
@@ -607,8 +692,27 @@ export const PlayerOverlay: React.FC<Props> = ({
             const ms = sec * 1000;
             const currentMarker = markers.filter((m) => ms >= m.timeMs).pop();
             setHoverTime({ x: e.clientX, sec, marker: currentMarker?.title });
+
+            const nowMs = Date.now();
+            if (nowMs - lastThumbRef.current >= 120) {
+              lastThumbRef.current = nowMs;
+              const dpr = window.devicePixelRatio || 1;
+              const tx = Math.max(20, Math.min(window.innerWidth - 220, e.clientX - 100));
+              const ty = Math.max(20, rect.top - 140);
+              mpvApi.command([
+                "script-message-to",
+                "thumbfast",
+                "thumb",
+                String(Math.floor(sec)),
+                String(Math.round(tx * dpr)),
+                String(Math.round(ty * dpr)),
+              ]);
+            }
           }}
-          onMouseLeave={() => setHoverTime(null)}
+          onMouseLeave={() => {
+            setHoverTime(null);
+            mpvApi.command(["script-message-to", "thumbfast", "clear"]);
+          }}
           onClick={(e) => {
             if (!duration) return;
             const rect = e.currentTarget.getBoundingClientRect();
