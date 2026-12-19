@@ -131,6 +131,7 @@ pub fn write_smart_track_prefs(
     audio_langs: String,
     sub_langs: String,
     reject_sub_words: String,
+    prefer_original_audio: Option<bool>,
 ) -> Result<(), String> {
     let path = resolve_portable_config()
         .join("script-opts")
@@ -141,11 +142,14 @@ pub fn write_smart_track_prefs(
     let existing = fs::read_to_string(&path).unwrap_or_default();
     let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
 
-    let updates = [
+    let mut updates = vec![
         ("audio_preferred_langs", audio_langs),
         ("sub_preferred_langs", sub_langs),
         ("sub_reject_keywords", reject_sub_words),
     ];
+    if let Some(orig) = prefer_original_audio {
+        updates.push(("match_audio_to_video", if orig { "yes".into() } else { "no".into() }));
+    }
     for (k, v) in updates {
         let line = format!("{k}={v}");
         if let Some(pos) = lines.iter().position(|l| l.trim_start().starts_with(&format!("{k}="))) {

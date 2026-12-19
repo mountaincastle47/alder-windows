@@ -335,6 +335,109 @@ pub struct VerifiedSubtitleResult {
     pub resync_note: Option<String>,
 }
 
+#[derive(serde::Serialize)]
+pub struct OpenSubtitlesHash {
+    pub hash: String,
+    pub size: u64,
+}
+
+pub fn compute_hash_from_chunks(total_size: u64, head: &[u8], tail: &[u8]) -> String {
+    let mut hash: u64 = total_size;
+    for chunk in head.chunks_exact(8) {
+        let val = u64::from_le_bytes(chunk.try_into().unwrap());
+        hash = hash.wrapping_add(val);
+    }
+    for chunk in tail.chunks_exact(8) {
+        let val = u64::from_le_bytes(chunk.try_into().unwrap());
+        hash = hash.wrapping_add(val);
+    }
+    format!("{hash:016x}")
+}
+
+fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let (_, total_str) = header_val.rsplit_once('/')?;
+    total_str.trim().parse::<u64>().ok()
+}
+
+#[tauri::command]
+pub async fn compute_opensubtitles_hash(
+    url: String,
+    headers: Option<Vec<String>>,
+) -> Result<Option<OpenSubtitlesHash>, String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Ok(None);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(4))
+        .user_agent("Alder/1.0")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let apply_headers = |mut req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        if let Some(ref hs) = headers {
+            for h in hs {
+                if let Some((k, v)) = h.split_once(':') {
+                    req = req.header(k.trim(), v.trim());
+                }
+            }
+        }
+        req
+    };
+
+    let head_resp = match apply_headers(client.get(&url).header("Range", "bytes=0-65535"))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return Ok(None),
+    };
+    if !head_resp.status().is_success() && head_resp.status().as_u16() != 206 {
+        return Ok(None);
+    }
+
+    let total_size = head_resp
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range_total)
+        .or_else(|| head_resp.content_length());
+
+    let Some(total_size) = total_size.filter(|&s| s >= 131_072) else {
+        return Ok(None);
+    };
+    let head_bytes = match head_resp.bytes().await {
+        Ok(b) if b.len() >= 65_536 => b,
+        _ => return Ok(None),
+    };
+
+    let tail_start = total_size - 65_536;
+    let tail_end = total_size - 1;
+    let tail_resp = match apply_headers(
+        client
+            .get(&url)
+            .header("Range", format!("bytes={tail_start}-{tail_end}")),
+    )
+    .send()
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => return Ok(None),
+    };
+    if !tail_resp.status().is_success() && tail_resp.status().as_u16() != 206 {
+        return Ok(None);
+    }
+    let tail_bytes = match tail_resp.bytes().await {
+        Ok(b) if b.len() >= 65_536 => b,
+        _ => return Ok(None),
+    };
+
+    let hash = compute_hash_from_chunks(total_size, &head_bytes[..65_536], &tail_bytes[..65_536]);
+    Ok(Some(OpenSubtitlesHash {
+        hash,
+        size: total_size,
+    }))
+}
+
 fn parse_srt_timestamp_ms(s: &str) -> Option<u64> {
     let trimmed = s.trim();
     let (hms, ms_str) = trimmed.split_once(',').or_else(|| trimmed.split_once('.'))?;
@@ -464,6 +567,152 @@ fn inspect_and_maybe_rescale_srt_vtt(
     Ok((out, cue_count, Some(note)))
 }
 
+fn collect_cue_starts_ms(text: &str) -> Vec<i64> {
+    let mut starts = Vec::new();
+    for line in text.lines() {
+        if let Some((left, right)) = line.split_once("-->") {
+            let right_ts = right.trim_start().split_whitespace().next().unwrap_or("");
+            if let (Some(s), Some(_)) = (parse_srt_timestamp_ms(left), parse_srt_timestamp_ms(right_ts)) {
+                starts.push(s as i64);
+            }
+        }
+    }
+    starts.sort_unstable();
+    starts
+}
+
+/// Cross-correlate cue start times of `target_text` against a hash-matched `ref_text`
+/// across PAL/NTSC framerate ratios and offsets in [-45s, +45s].
+pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Option<(f64, i64, String)> {
+    let t_starts = collect_cue_starts_ms(target_text);
+    let r_starts = collect_cue_starts_ms(ref_text);
+    if t_starts.len() < 10 || r_starts.len() < 10 {
+        return None;
+    }
+
+    let scales: &[(f64, &str)] = &[
+        (1.0, ""),
+        (25.0 / 23.976, "25→23.976fps"),
+        (23.976 / 25.0, "23.976→25fps"),
+        (25.0 / 24.0, "25→24fps"),
+        (24.0 / 25.0, "24→25fps"),
+    ];
+
+    const MAX_SHIFT_MS: i64 = 45_000;
+    const BIN_MS: i64 = 200;
+    const NUM_BINS: usize = ((MAX_SHIFT_MS * 2) / BIN_MS) as usize + 1;
+
+    let mut best_score = 0usize;
+    let mut best_scale = 1.0f64;
+    let mut best_scale_label = "";
+    let mut best_offset_ms = 0i64;
+
+    for &(scale, label) in scales {
+        let mut bins = vec![0usize; NUM_BINS];
+        let mut r_lo = 0usize;
+        for &ts in &t_starts {
+            let scaled = (ts as f64 * scale).round() as i64;
+            while r_lo < r_starts.len() && r_starts[r_lo] < scaled - MAX_SHIFT_MS {
+                r_lo += 1;
+            }
+            let mut j = r_lo;
+            while j < r_starts.len() && r_starts[j] <= scaled + MAX_SHIFT_MS {
+                let diff = r_starts[j] - scaled;
+                let idx = ((diff + MAX_SHIFT_MS) / BIN_MS) as usize;
+                if idx < NUM_BINS {
+                    bins[idx] += 1;
+                }
+                j += 1;
+            }
+        }
+
+        let mut peak_idx = 0usize;
+        let mut peak_val = 0usize;
+        for i in 1..(NUM_BINS - 1) {
+            let v = bins[i - 1] + bins[i] + bins[i + 1];
+            if v > peak_val {
+                peak_val = v;
+                peak_idx = i;
+            }
+        }
+
+        if peak_val > best_score {
+            let center_diff = (peak_idx as i64) * BIN_MS - MAX_SHIFT_MS;
+            let mut matched_diffs = Vec::new();
+            let mut r_lo2 = 0usize;
+            for &ts in &t_starts {
+                let scaled = (ts as f64 * scale).round() as i64;
+                while r_lo2 < r_starts.len() && r_starts[r_lo2] < scaled + center_diff - 350 {
+                    r_lo2 += 1;
+                }
+                let mut j = r_lo2;
+                while j < r_starts.len() && r_starts[j] <= scaled + center_diff + 350 {
+                    matched_diffs.push(r_starts[j] - scaled);
+                    j += 1;
+                }
+            }
+            if !matched_diffs.is_empty() {
+                matched_diffs.sort_unstable();
+                let median_offset = matched_diffs[matched_diffs.len() / 2];
+                best_score = peak_val;
+                best_scale = scale;
+                best_scale_label = label;
+                best_offset_ms = median_offset;
+            }
+        }
+    }
+
+    let min_consensus = ((t_starts.len() as f64) * 0.22).ceil() as usize;
+    if best_score < min_consensus.max(6) {
+        return None;
+    }
+
+    let scale_changed = (best_scale - 1.0).abs() > 0.005;
+    let offset_changed = best_offset_ms.abs() >= 350;
+    if !scale_changed && !offset_changed {
+        return None;
+    }
+
+    let note = match (scale_changed, offset_changed) {
+        (true, true) => format!("Auto-synced {best_scale_label}, {:+.1}s", best_offset_ms as f64 / 1000.0),
+        (true, false) => format!("Auto-synced {best_scale_label}"),
+        (false, true) => format!("Auto-synced {:+.1}s", best_offset_ms as f64 / 1000.0),
+        _ => return None,
+    };
+    Some((best_scale, best_offset_ms, note))
+}
+
+fn apply_scale_and_offset(text: &str, is_vtt: bool, scale: f64, offset_ms: i64) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let fmt = if is_vtt { format_vtt_time } else { format_srt_time };
+    for line in text.lines() {
+        if let Some((left, right)) = line.split_once("-->") {
+            let mut right_parts = right.trim_start().splitn(2, char::is_whitespace);
+            let right_ts = right_parts.next().unwrap_or("");
+            let right_rest = right_parts.next().unwrap_or("");
+            if let (Some(start), Some(end)) = (
+                parse_srt_timestamp_ms(left),
+                parse_srt_timestamp_ms(right_ts),
+            ) {
+                let ns = (((start as f64) * scale).round() as i64 + offset_ms).max(0) as u64;
+                let ne = ((((end as f64) * scale).round() as i64 + offset_ms).max(0) as u64).max(ns + 200);
+                out.push_str(&fmt(ns));
+                out.push_str(" --> ");
+                out.push_str(&fmt(ne));
+                if !right_rest.trim().is_empty() {
+                    out.push(' ');
+                    out.push_str(right_rest.trim());
+                }
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 pub fn verify_and_resync_subtitle_bytes(
     bytes: &[u8],
     video_duration_sec: Option<f64>,
@@ -525,6 +774,7 @@ pub async fn fetch_and_verify_subtitle(
     video_duration_sec: Option<f64>,
     video_fps: Option<f64>,
     sub_fps_milli: Option<u32>,
+    reference_url: Option<String>,
 ) -> Result<VerifiedSubtitleResult, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(6))
@@ -547,12 +797,32 @@ pub async fn fetch_and_verify_subtitle(
         .await
         .map_err(|e| format!("Failed reading subtitle bytes: {e}"))?;
 
-    let (ext, normalized, cue_count, resync_note) = verify_and_resync_subtitle_bytes(
+    let (ext, mut normalized, cue_count, mut resync_note) = verify_and_resync_subtitle_bytes(
         &bytes,
         video_duration_sec,
         video_fps,
         sub_fps_milli,
     )?;
+
+    if (ext == "srt" || ext == "vtt") && resync_note.is_none() {
+        if let Some(ref ref_u) = reference_url {
+            if ref_u != &url {
+                if let Ok(ref_resp) = client.get(ref_u).send().await {
+                    if ref_resp.status().is_success() {
+                        if let Ok(ref_bytes) = ref_resp.bytes().await {
+                            let ref_text = decode_text_bytes(&ref_bytes);
+                            if let Some((scale, offset_ms, note)) =
+                                auto_sync_srt_against_reference(&normalized, &ref_text)
+                            {
+                                normalized = apply_scale_and_offset(&normalized, ext == "vtt", scale, offset_ms);
+                                resync_note = Some(note);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let out_dir = std::env::temp_dir().join("alder_subs");
     std::fs::create_dir_all(&out_dir)
@@ -618,5 +888,40 @@ Hello<br>World &amp; Friends!
         assert_eq!(note.as_deref(), Some("Auto-synced 25→23.976fps"));
         // 10:00 (600s) * (25 / 23.976) ≈ 625.626s = 00:10:25,626
         assert!(resynced.contains("00:10:25,6"));
+    }
+
+    #[test]
+    fn computes_standard_opensubtitles_hash() {
+        let head = vec![0x01u8; 65_536];
+        let tail = vec![0x02u8; 65_536];
+        let h = compute_hash_from_chunks(1_048_576, &head, &tail);
+        assert_eq!(h.len(), 16);
+        assert_eq!(h, compute_hash_from_chunks(1_048_576, &head, &tail));
+    }
+
+    #[test]
+    fn cross_correlation_recovers_constant_offset_and_fps_drift() {
+        let mut ref_srt = String::new();
+        let mut target_srt = String::new();
+        for i in 1..=20 {
+            let ref_s = i * 25_000;
+            // Inject +3.5s offset and 25->23.976fps drift into target
+            let target_s = (((ref_s - 3_500) as f64) * (23.976 / 25.0)).round() as u64;
+            ref_srt.push_str(&format!(
+                "{i}\n{} --> {}\nRef {i}\n\n",
+                format_srt_time(ref_s),
+                format_srt_time(ref_s + 2_000)
+            ));
+            target_srt.push_str(&format!(
+                "{i}\n{} --> {}\nTarget {i}\n\n",
+                format_srt_time(target_s),
+                format_srt_time(target_s + 2_000)
+            ));
+        }
+        let (scale, offset_ms, note) =
+            auto_sync_srt_against_reference(&target_srt, &ref_srt).expect("must detect drift+offset");
+        assert!((scale - (25.0 / 23.976)).abs() < 0.002);
+        assert!((offset_ms - 3_500).abs() <= 200, "offset was {offset_ms}");
+        assert!(note.contains("Auto-synced"));
     }
 }

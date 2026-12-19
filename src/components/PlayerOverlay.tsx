@@ -165,6 +165,7 @@ export const PlayerOverlay: React.FC<Props> = ({
         videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
       });
 
+      const refSub = addonSubtitles.find((s) => s.matchType?.toLowerCase() === "h");
       const failedUrls: string[] = [];
       for (const candidate of pool.slice(0, 6)) {
         try {
@@ -172,7 +173,8 @@ export const PlayerOverlay: React.FC<Props> = ({
             candidate.url,
             duration > 0 ? duration : undefined,
             Number.isFinite(videoFps) ? videoFps : undefined,
-            candidate.fpsMilli
+            candidate.fpsMilli,
+            candidate.matchType?.toLowerCase() === "h" ? undefined : refSub?.url
           );
           await mpvApi.command([
             "sub-add",
@@ -704,11 +706,13 @@ export const PlayerOverlay: React.FC<Props> = ({
                             try {
                               const fpsStr = await mpvApi.getProperty("container-fps");
                               const videoFps = fpsStr ? parseFloat(fpsStr) : undefined;
+                              const refSub = addonSubtitles.find((s) => s.matchType?.toLowerCase() === "h");
                               const verified = await desktopApi.fetchAndVerifySubtitle(
                                 sub.url,
                                 duration > 0 ? duration : undefined,
                                 Number.isFinite(videoFps) ? videoFps : undefined,
-                                sub.fpsMilli
+                                sub.fpsMilli,
+                                sub.matchType?.toLowerCase() === "h" ? undefined : refSub?.url
                               );
                               await mpvApi.command([
                                 "sub-add",

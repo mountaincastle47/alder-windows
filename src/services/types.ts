@@ -26,6 +26,7 @@ export interface ProfileSettings {
   heroSource: "cinemeta" | "anime_schedule" | "mdblist" | "off";
   mdblistHeroUrl: string;
   audioLangs: string;
+  audioDubPreference?: "original" | "dub" | "none";
   subLangs: string;
   rejectSubWords: string;
   subPos?: number;
@@ -121,6 +122,7 @@ export interface MetaDetail extends MetaPreview {
   director?: string[];
   writer?: string[];
   country?: string;
+  language?: string;
   awards?: string;
   videos?: VideoEpisode[];
 }

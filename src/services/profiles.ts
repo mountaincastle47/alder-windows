@@ -35,6 +35,7 @@ export function defaultSettings(): ProfileSettings {
     heroSource: "cinemeta",
     mdblistHeroUrl: "",
     audioLangs: "eng,en,jpn,ja,und",
+    audioDubPreference: "original",
     subLangs: "eng,en",
     rejectSubWords: "signs,songs,forced",
     subPos: 92,

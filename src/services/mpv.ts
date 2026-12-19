@@ -153,12 +153,18 @@ export const desktopApi = {
     if (!isTauri()) return;
     await invoke("open_portable_config");
   },
-  async writeSmartTrackPrefs(audioLangs: string, subLangs: string, rejectSubWords: string) {
+  async writeSmartTrackPrefs(
+    audioLangs: string,
+    subLangs: string,
+    rejectSubWords: string,
+    preferOriginalAudio?: boolean
+  ) {
     if (!isTauri()) return;
     await invoke("write_smart_track_prefs", {
       audioLangs,
       subLangs,
       rejectSubWords,
+      preferOriginalAudio: preferOriginalAudio ?? null,
     });
   },
   async checkStreamingServer(baseUrl?: string) {
@@ -183,13 +189,25 @@ export const desktopApi = {
     url: string,
     videoDurationSec?: number,
     videoFps?: number,
-    subFpsMilli?: number
+    subFpsMilli?: number,
+    referenceUrl?: string
   ): Promise<{ path: string; cue_count: number; resync_note?: string | null }> {
     return invoke("fetch_and_verify_subtitle", {
       url,
       videoDurationSec: videoDurationSec ?? null,
       videoFps: videoFps ?? null,
       subFpsMilli: subFpsMilli ?? null,
+      referenceUrl: referenceUrl ?? null,
+    });
+  },
+  async computeOpenSubtitlesHash(
+    url: string,
+    headers?: string[]
+  ): Promise<{ hash: string; size: number } | null> {
+    if (!isTauri()) return null;
+    return invoke<{ hash: string; size: number } | null>("compute_opensubtitles_hash", {
+      url,
+      headers: headers ?? null,
     });
   },
   async setRtxVsrPersisted(enabled: boolean): Promise<void> {

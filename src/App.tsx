@@ -12,6 +12,7 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { SearchPage, type SearchState } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { isTauri } from "./services/http";
+import { inferOriginalLanguage } from "./services/languages";
 import { fetchAnimeAiringSeason, fetchAnimeScheduleToday } from "./services/metadata";
 import { checkForUpdate } from "./services/updater";
 import { desktopApi, mpvApi } from "./services/mpv";
@@ -386,7 +387,12 @@ export const App: React.FC = () => {
     mpvApi.setProperty("sub-pos", String(s.subPos ?? 92));
     mpvApi.setProperty("sub-scale", String(s.subScale ?? 1.0));
     mpvApi.setProperty("sub-color", s.subColor || "#FFFFFF");
-    desktopApi.writeSmartTrackPrefs(s.audioLangs, s.subLangs, s.rejectSubWords);
+    desktopApi.writeSmartTrackPrefs(
+      s.audioLangs,
+      s.subLangs,
+      s.rejectSubWords,
+      (s.audioDubPreference ?? "original") === "original"
+    );
     const effectiveAutoSkip = Boolean(s.autoSkipIntro) || (s.autoSkipBinge !== false && isBinge);
     mpvApi.command([
       "script-message",
@@ -467,11 +473,20 @@ export const App: React.FC = () => {
       await mpvApi.load(target.url, resumeSecs, updated.title, target.headers);
       setAddonSubtitles([]);
       setAddonSubsLoading(true);
-      fetchSubtitles(addons, updated.item.type, updated.videoId, {
-        filename: target.raw.behaviorHints?.filename,
-        inlineSubtitles: target.raw.subtitles,
-        preferredLangs: activeProfile?.settings.subLangs,
-      })
+      const hashTask = Promise.race([
+        desktopApi.computeOpenSubtitlesHash(target.url, target.headers).catch(() => null),
+        new Promise<null>((res) => window.setTimeout(() => res(null), 4000)),
+      ]);
+      hashTask
+        .then((osHash) =>
+          fetchSubtitles(addons, updated.item.type, updated.videoId, {
+            filename: target.raw.behaviorHints?.filename,
+            videoHash: osHash?.hash,
+            videoSize: osHash?.size,
+            inlineSubtitles: target.raw.subtitles,
+            preferredLangs: activeProfile?.settings.subLangs,
+          })
+        )
         .then((subs) => {
           if (sessionRef.current?.videoId === updated.videoId) {
             setAddonSubtitles(subs);
@@ -485,16 +500,36 @@ export const App: React.FC = () => {
         });
       if (activeProfile) applySettingsToMpv(activeProfile.settings, Boolean(updated.isBinge));
       const parsedMeta = parseVideoId(updated.videoId);
-      mpvApi.command([
-        "script-message",
-        "content-metadata",
-        JSON.stringify({
-          content_type: updated.item.type === "series" ? "series" : "movie",
-          imdb_id: updated.item.id,
-          season: parsedMeta.season,
-          episode: parsedMeta.episode,
-        }),
-      ]);
+      fetchMeta(addons, updated.item.type, updated.item.id)
+        .then((meta) => {
+          const origLang = inferOriginalLanguage(meta);
+          if (origLang && activeProfile && (activeProfile.settings.audioDubPreference ?? "original") === "original") {
+            mpvApi.setProperty("alang", `${origLang},${activeProfile.settings.audioLangs}`);
+          }
+          mpvApi.command([
+            "script-message",
+            "content-metadata",
+            JSON.stringify({
+              content_type: updated.item.type === "series" ? "series" : "movie",
+              imdb_id: updated.item.id,
+              season: parsedMeta.season,
+              episode: parsedMeta.episode,
+              original_language: origLang ?? undefined,
+            }),
+          ]);
+        })
+        .catch(() => {
+          mpvApi.command([
+            "script-message",
+            "content-metadata",
+            JSON.stringify({
+              content_type: updated.item.type === "series" ? "series" : "movie",
+              imdb_id: updated.item.id,
+              season: parsedMeta.season,
+              episode: parsedMeta.episode,
+            }),
+          ]);
+        });
       desktopApi.setDiscordActivity(
         updated.title,
         updated.subtitle || `${target.quality} · Alder`

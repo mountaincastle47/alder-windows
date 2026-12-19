@@ -1,5 +1,6 @@
 import { TtlCache } from "./cache";
 import { fetchJson } from "./http";
+import { findWorldLang } from "./languages";
 import type { AddonSubtitle, MetaDetail, MetaPreview, RawStream, StremioAddon, VideoEpisode } from "./types";
 
 const catalogCache = new TtlCache<MetaPreview[]>(5 * 60_000, 120);
@@ -439,6 +440,9 @@ const ISO_LANG_MAP: Array<{ code: string; name: string; aliases: string[] }> = [
 
 export function normalizeSubtitleLang(lang: string): { code: string; name: string } {
   const raw = (lang || "und").trim().toLowerCase();
+  if (raw === "und" || !raw) return { code: "und", name: "Unknown" };
+  const world = findWorldLang(raw);
+  if (world) return { code: world.code, name: world.name };
   for (const entry of ISO_LANG_MAP) {
     if (entry.aliases.includes(raw)) return { code: entry.code, name: entry.name };
   }
@@ -446,7 +450,6 @@ export function normalizeSubtitleLang(lang: string): { code: string; name: strin
   for (const entry of ISO_LANG_MAP) {
     if (entry.aliases.includes(base)) return { code: entry.code, name: entry.name };
   }
-  if (raw === "und" || !raw) return { code: "und", name: "Unknown" };
   try {
     const dn = new Intl.DisplayNames(["en"], { type: "language" });
     const display = dn.of(base) || dn.of(raw);
@@ -652,6 +655,7 @@ export async function fetchSubtitles(
   opts?: {
     filename?: string;
     videoSize?: number;
+    videoHash?: string;
     inlineSubtitles?: Array<{ id?: string; url: string; lang: string }>;
     preferredLangs?: string;
   }
@@ -661,6 +665,9 @@ export async function fetchSubtitles(
   );
 
   const extraParts: string[] = [];
+  if (opts?.videoHash) {
+    extraParts.push(`videoHash=${encodeURIComponent(opts.videoHash)}`);
+  }
   if (opts?.videoSize && opts.videoSize > 0) {
     extraParts.push(`videoSize=${opts.videoSize}`);
   }

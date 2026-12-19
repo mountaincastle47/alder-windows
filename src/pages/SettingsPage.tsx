@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { FolderOpen, Trash2 } from "lucide-react";
+import { LanguageDropdown } from "../components/LanguageDropdown";
 import { verifyMdblistApiKey, verifyTmdbApiKey } from "../services/metadata";
 import { desktopApi, mpvApi, type DesktopBehaviorSettings, type MpvStatus } from "../services/mpv";
 import { deleteProfile } from "../services/profiles";
@@ -208,36 +209,71 @@ export const SettingsPage: React.FC<Props> = ({
 
           <div className="setting-row">
             <div>
-              <div style={{ fontWeight: 600 }}>Smart Track Selector — Audio Languages</div>
+              <div style={{ fontWeight: 600 }}>Preferred Audio Languages</div>
               <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-                Comma-separated ISO-639 codes written to smart_track_selector.conf
+                Select one or more audio languages in priority order
               </div>
             </div>
-            <input
-              className="input-field"
+            <LanguageDropdown
               value={s.audioLangs}
-              onChange={(e) => {
-                onUpdateSettings({ audioLangs: e.target.value });
-                mpvApi.setProperty("alang", e.target.value);
-                desktopApi.writeSmartTrackPrefs(e.target.value, s.subLangs, s.rejectSubWords);
+              onChange={(csv) => {
+                onUpdateSettings({ audioLangs: csv });
+                mpvApi.setProperty("alang", csv);
+                desktopApi.writeSmartTrackPrefs(
+                  csv,
+                  s.subLangs,
+                  s.rejectSubWords,
+                  (s.audioDubPreference ?? "original") === "original"
+                );
               }}
             />
           </div>
 
           <div className="setting-row">
             <div>
-              <div style={{ fontWeight: 600 }}>Smart Track Selector — Subtitle Languages</div>
+              <div style={{ fontWeight: 600 }}>Audio Dubbing Preference</div>
               <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-                Preferred subtitle languages
+                Automatically pick original language (Korean, French, Spanish, Japanese, etc.) or your preferred dub
               </div>
             </div>
-            <input
-              className="input-field"
-              value={s.subLangs}
+            <select
+              className="select-field"
+              value={s.audioDubPreference ?? "original"}
               onChange={(e) => {
-                onUpdateSettings({ subLangs: e.target.value });
-                mpvApi.setProperty("slang", e.target.value);
-                desktopApi.writeSmartTrackPrefs(s.audioLangs, e.target.value, s.rejectSubWords);
+                const pref = e.target.value as "original" | "dub" | "none";
+                onUpdateSettings({ audioDubPreference: pref });
+                desktopApi.writeSmartTrackPrefs(
+                  s.audioLangs,
+                  s.subLangs,
+                  s.rejectSubWords,
+                  pref === "original"
+                );
+              }}
+            >
+              <option value="original">Original audio first (automatic)</option>
+              <option value="dub">Preferred / dubbed language first</option>
+              <option value="none">No preference (file default)</option>
+            </select>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Preferred Subtitle Languages</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Select one or more subtitle languages in priority order
+              </div>
+            </div>
+            <LanguageDropdown
+              value={s.subLangs}
+              onChange={(csv) => {
+                onUpdateSettings({ subLangs: csv });
+                mpvApi.setProperty("slang", csv);
+                desktopApi.writeSmartTrackPrefs(
+                  s.audioLangs,
+                  csv,
+                  s.rejectSubWords,
+                  (s.audioDubPreference ?? "original") === "original"
+                );
               }}
             />
           </div>
