@@ -10,9 +10,11 @@ import {
   computeSafeResumeSecs,
   encodeStremioId,
   findNextEpisode,
+  groupSubtitlesByLanguage,
   isNextEpisodePendingRaw,
   normalizeLibraryTimeSec,
   parseVideoId,
+  rankSubtitleCandidates,
   sortAddonSubtitles,
 } from "./stremio";
 
@@ -476,5 +478,30 @@ describe("Stremio Addon Protocol & Subtitles", () => {
       "ko,en"
     );
     expect(sorted.map((s) => s.lang)).toEqual(["kor", "eng", "fre"]);
+  });
+
+  it("groups subtitles into unique language buckets and ranks best match", () => {
+    const subs = [
+      { id: "1", url: "https://s/en1", lang: "eng", addonName: "OS", label: "Show.S01E01.720p.HDTV-LOL.srt" },
+      { id: "2", url: "https://s/en2", lang: "en", addonName: "OS", label: "Show.S01E01.1080p.WEB-DL-NTb.srt", matchType: "h" },
+      { id: "3", url: "https://s/ko1", lang: "kor", addonName: "OS", label: "Show.S01E01.1080p.WEB-DL-NTb.srt" },
+      { id: "4", url: "https://s/ko2", lang: "ko", addonName: "SubDL", label: "Show.S01E02.1080p.srt" },
+    ];
+    const groups = groupSubtitlesByLanguage(subs, "ko,en");
+    expect(groups.map((g) => g.code)).toEqual(["ko", "en"]);
+    expect(groups[0].count).toBe(2);
+    expect(groups[1].count).toBe(2);
+
+    const rankedKo = rankSubtitleCandidates(groups[0].candidates, {
+      releaseText: "Show.S01E01.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb.mkv",
+      videoId: "tt1234567:1:1",
+    });
+    expect(rankedKo[0].url).toBe("https://s/ko1");
+
+    const rankedEn = rankSubtitleCandidates(groups[1].candidates, {
+      releaseText: "Show.S01E01.1080p.WEB-DL-NTb.mkv",
+      videoId: "tt1234567:1:1",
+    });
+    expect(rankedEn[0].url).toBe("https://s/en2");
   });
 });

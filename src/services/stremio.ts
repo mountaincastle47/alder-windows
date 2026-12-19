@@ -398,33 +398,227 @@ export function parseVideoId(videoId?: string): { season?: number; episode?: num
   return {};
 }
 
-const ISO_LANG_GROUPS: string[][] = [
-  ["en", "eng"],
-  ["ko", "kor"],
-  ["ja", "jpn"],
-  ["es", "spa"],
-  ["fr", "fre", "fra"],
-  ["de", "ger", "deu"],
-  ["it", "ita"],
-  ["pt", "por"],
-  ["ru", "rus"],
-  ["zh", "chi", "zho"],
-  ["ar", "ara"],
-  ["hi", "hin"],
-  ["nl", "dut", "nld"],
-  ["pl", "pol"],
-  ["tr", "tur"],
-  ["vi", "vie"],
-  ["th", "tha"],
-  ["id", "ind"],
+const ISO_LANG_MAP: Array<{ code: string; name: string; aliases: string[] }> = [
+  { code: "ko", name: "Korean", aliases: ["ko", "kor", "korean"] },
+  { code: "en", name: "English", aliases: ["en", "eng", "english"] },
+  { code: "ja", name: "Japanese", aliases: ["ja", "jpn", "japanese"] },
+  { code: "zh", name: "Chinese", aliases: ["zh", "chi", "zho", "chinese", "chs", "cht"] },
+  { code: "es", name: "Spanish", aliases: ["es", "spa", "spanish"] },
+  { code: "fr", name: "French", aliases: ["fr", "fre", "fra", "french"] },
+  { code: "de", name: "German", aliases: ["de", "ger", "deu", "german"] },
+  { code: "it", name: "Italian", aliases: ["it", "ita", "italian"] },
+  { code: "pt-br", name: "Portuguese (BR)", aliases: ["pob", "pt-br", "pb"] },
+  { code: "pt", name: "Portuguese", aliases: ["pt", "por", "portuguese"] },
+  { code: "ru", name: "Russian", aliases: ["ru", "rus", "russian"] },
+  { code: "ar", name: "Arabic", aliases: ["ar", "ara", "arabic"] },
+  { code: "hi", name: "Hindi", aliases: ["hi", "hin", "hindi"] },
+  { code: "nl", name: "Dutch", aliases: ["nl", "dut", "nld", "dutch"] },
+  { code: "pl", name: "Polish", aliases: ["pl", "pol", "polish"] },
+  { code: "tr", name: "Turkish", aliases: ["tr", "tur", "turkish"] },
+  { code: "vi", name: "Vietnamese", aliases: ["vi", "vie", "vietnamese"] },
+  { code: "th", name: "Thai", aliases: ["th", "tha", "thai"] },
+  { code: "id", name: "Indonesian", aliases: ["id", "ind", "indonesian"] },
+  { code: "sv", name: "Swedish", aliases: ["sv", "swe", "swedish"] },
+  { code: "no", name: "Norwegian", aliases: ["no", "nor", "nob", "nno", "norwegian"] },
+  { code: "da", name: "Danish", aliases: ["da", "dan", "danish"] },
+  { code: "fi", name: "Finnish", aliases: ["fi", "fin", "finnish"] },
+  { code: "el", name: "Greek", aliases: ["el", "gre", "ell", "greek"] },
+  { code: "he", name: "Hebrew", aliases: ["he", "heb", "hebrew"] },
+  { code: "cs", name: "Czech", aliases: ["cs", "cze", "ces", "czech"] },
+  { code: "hu", name: "Hungarian", aliases: ["hu", "hun", "hungarian"] },
+  { code: "ro", name: "Romanian", aliases: ["ro", "rum", "ron", "romanian"] },
+  { code: "uk", name: "Ukrainian", aliases: ["uk", "ukr", "ukrainian"] },
+  { code: "bg", name: "Bulgarian", aliases: ["bg", "bul", "bulgarian"] },
+  { code: "hr", name: "Croatian", aliases: ["hr", "hrv", "croatian"] },
+  { code: "sr", name: "Serbian", aliases: ["sr", "srp", "serbian"] },
+  { code: "sk", name: "Slovak", aliases: ["sk", "slo", "slk", "slovak"] },
+  { code: "sl", name: "Slovenian", aliases: ["sl", "slv", "slovenian"] },
+  { code: "ms", name: "Malay", aliases: ["ms", "may", "msa", "malay"] },
+  { code: "fa", name: "Persian", aliases: ["fa", "per", "fas", "persian"] },
 ];
 
-function normalizeLangGroup(lang: string): string {
-  const clean = lang.trim().toLowerCase().split(/[-_]/)[0];
-  for (const grp of ISO_LANG_GROUPS) {
-    if (grp.includes(clean)) return grp[0];
+export function normalizeSubtitleLang(lang: string): { code: string; name: string } {
+  const raw = (lang || "und").trim().toLowerCase();
+  for (const entry of ISO_LANG_MAP) {
+    if (entry.aliases.includes(raw)) return { code: entry.code, name: entry.name };
   }
-  return clean;
+  const base = raw.split(/[-_]/)[0];
+  for (const entry of ISO_LANG_MAP) {
+    if (entry.aliases.includes(base)) return { code: entry.code, name: entry.name };
+  }
+  if (raw === "und" || !raw) return { code: "und", name: "Unknown" };
+  try {
+    const dn = new Intl.DisplayNames(["en"], { type: "language" });
+    const display = dn.of(base) || dn.of(raw);
+    if (display && display.toLowerCase() !== base) {
+      return { code: base, name: display };
+    }
+  } catch {
+    // ignore
+  }
+  return { code: base, name: raw.toUpperCase() };
+}
+
+function normalizeLangGroup(lang: string): string {
+  return normalizeSubtitleLang(lang).code;
+}
+
+export interface LanguageSubtitleGroup {
+  code: string;
+  name: string;
+  count: number;
+  candidates: AddonSubtitle[];
+}
+
+export function groupSubtitlesByLanguage(
+  subs: AddonSubtitle[],
+  preferredLangs?: string
+): LanguageSubtitleGroup[] {
+  const prefs = (preferredLangs || "eng,en")
+    .split(",")
+    .map((s) => normalizeLangGroup(s))
+    .filter((c) => c && c !== "und");
+  if (!prefs.includes("en")) prefs.push("en");
+
+  const map = new Map<string, { code: string; name: string; candidates: AddonSubtitle[] }>();
+  for (const sub of subs) {
+    const norm = normalizeSubtitleLang(sub.lang);
+    const existing = map.get(norm.code);
+    if (existing) {
+      existing.candidates.push(sub);
+    } else {
+      map.set(norm.code, { code: norm.code, name: norm.name, candidates: [sub] });
+    }
+  }
+
+  const rank = (code: string): number => {
+    const idx = prefs.indexOf(code);
+    return idx >= 0 ? idx : prefs.length;
+  };
+
+  return Array.from(map.values())
+    .map((g) => ({ ...g, count: g.candidates.length }))
+    .sort((a, b) => {
+      const ra = rank(a.code);
+      const rb = rank(b.code);
+      if (ra !== rb) return ra - rb;
+      if (a.code === "und" && b.code !== "und") return 1;
+      if (b.code === "und" && a.code !== "und") return -1;
+      return a.name.localeCompare(b.name);
+    });
+}
+
+const KNOWN_RELEASE_GROUPS = [
+  "ntb", "flux", "syncopy", "tepes", "avs", "sparks", "evo", "cmrg",
+  "yts", "yify", "monkee", "monke", "tbs", "kogi", "kraken", "fgt",
+  "ion10", "rarbg", "psa", "mzabi", "nosferatu", "framestor", "epsilon",
+  "tigole", "qxr", "successfulcrab", "playweb", "hulu", "amzn",
+];
+
+function extractReleaseTokens(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2)
+  );
+}
+
+export function scoreSubtitleCandidate(
+  sub: AddonSubtitle,
+  ctx: { releaseText?: string; videoId?: string; videoFps?: number }
+): number {
+  let score = 0;
+  if (sub.matchType?.toLowerCase() === "h") {
+    score += 500;
+  }
+
+  const subText = [sub.label, sub.releaseName, sub.releaseGroup]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  const streamText = (ctx.releaseText || "").toLowerCase();
+
+  if (subText && streamText) {
+    const subTokens = extractReleaseTokens(subText);
+    const streamTokens = extractReleaseTokens(streamText);
+
+    for (const grp of KNOWN_RELEASE_GROUPS) {
+      if (subTokens.has(grp) && streamTokens.has(grp)) {
+        score += 220;
+        break;
+      }
+    }
+
+    const sources = ["web-dl", "webdl", "webrip", "bluray", "blu-ray", "remux", "hdtv", "amzn", "nf", "dsnp", "atvp", "hulu", "max"];
+    for (const src of sources) {
+      const cleanSrc = src.replace("-", "");
+      if (
+        (subText.includes(src) || subTokens.has(cleanSrc)) &&
+        (streamText.includes(src) || streamTokens.has(cleanSrc))
+      ) {
+        score += 120;
+        break;
+      }
+    }
+
+    for (const res of ["2160p", "1080p", "720p"]) {
+      if (subTokens.has(res) && streamTokens.has(res)) {
+        score += 40;
+        break;
+      }
+    }
+
+    let overlap = 0;
+    for (const tok of subTokens) {
+      if (tok.length >= 3 && streamTokens.has(tok)) {
+        overlap += 15;
+      }
+    }
+    score += Math.min(120, overlap);
+  }
+
+  if (ctx.videoId && ctx.videoId.includes(":")) {
+    const parts = ctx.videoId.split(":");
+    const s = parseInt(parts[1], 10);
+    const e = parseInt(parts[2], 10);
+    if (!Number.isNaN(s) && !Number.isNaN(e)) {
+      const epMatch = subText.match(/s(\d{1,2})e(\d{1,2})/i);
+      if (epMatch) {
+        const subS = parseInt(epMatch[1], 10);
+        const subE = parseInt(epMatch[2], 10);
+        score += subS === s && subE === e ? 100 : -150;
+      }
+    }
+  }
+
+  if (ctx.videoFps && ctx.videoFps > 0 && sub.fpsMilli && sub.fpsMilli > 0) {
+    const subFps = sub.fpsMilli / 1000;
+    if (Math.abs(subFps - ctx.videoFps) <= 0.15) {
+      score += 80;
+    }
+  }
+
+  if (/\b(sdh|hi|hearing[\s._-]?impaired)\b/i.test(subText)) {
+    score -= 40;
+  }
+  if (/\b(machine|auto[\s._-]?translated|mt)\b/i.test(subText)) {
+    score -= 40;
+  }
+  if (sub.addonName === "Stream") {
+    score += 180;
+  }
+  return score;
+}
+
+export function rankSubtitleCandidates(
+  subs: AddonSubtitle[],
+  ctx: { releaseText?: string; videoId?: string; videoFps?: number }
+): AddonSubtitle[] {
+  return [...subs]
+    .map((sub, idx) => ({ sub, idx, score: scoreSubtitleCandidate(sub, ctx) }))
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+    .map((x) => x.sub);
 }
 
 export function sortAddonSubtitles(
@@ -520,6 +714,15 @@ export async function fetchSubtitles(
                 : typeof s.movieReleaseName === "string"
                 ? s.movieReleaseName
                 : undefined,
+            releaseName:
+              typeof s.movieReleaseName === "string"
+                ? s.movieReleaseName
+                : undefined,
+            releaseGroup:
+              typeof s.releaseGroup === "string" ? s.releaseGroup : undefined,
+            fpsMilli:
+              typeof s.fpsMilli === "number" ? s.fpsMilli : undefined,
+            matchType: typeof s.m === "string" ? s.m : undefined,
           })
         );
     })

@@ -150,6 +150,10 @@ export interface AddonSubtitle {
   lang: string;
   addonName: string;
   label?: string;
+  releaseName?: string;
+  releaseGroup?: string;
+  fpsMilli?: number;
+  matchType?: string;
 }
 
 export interface RankedStream {

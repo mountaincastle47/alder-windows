@@ -179,6 +179,19 @@ export const desktopApi = {
     if (!isTauri()) return path;
     return invoke<string>("prepare_subtitle_file", { path });
   },
+  async fetchAndVerifySubtitle(
+    url: string,
+    videoDurationSec?: number,
+    videoFps?: number,
+    subFpsMilli?: number
+  ): Promise<{ path: string; cue_count: number; resync_note?: string | null }> {
+    return invoke("fetch_and_verify_subtitle", {
+      url,
+      videoDurationSec: videoDurationSec ?? null,
+      videoFps: videoFps ?? null,
+      subFpsMilli: subFpsMilli ?? null,
+    });
+  },
   async setRtxVsrPersisted(enabled: boolean): Promise<void> {
     if (!isTauri()) return;
     await invoke("set_rtx_vsr_persisted", { enabled });

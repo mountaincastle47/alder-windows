@@ -16,6 +16,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { desktopApi, mpvApi } from "../services/mpv";
+import { groupSubtitlesByLanguage, rankSubtitleCandidates } from "../services/stremio";
 import { findActiveSkippableMarker } from "../services/timelineMarkers";
 import type {
   AddonSubtitle,
@@ -106,6 +107,12 @@ export const PlayerOverlay: React.FC<Props> = ({
   const [hoverTime, setHoverTime] = useState<{ x: number; sec: number; marker?: string } | null>(null);
   const [subDelay, setSubDelay] = useState(0);
   const [activeAddonSubUrl, setActiveAddonSubUrl] = useState<string | null>(null);
+  const [activeSubLangCode, setActiveSubLangCode] = useState<string | null>(null);
+  const [subPickerStatus, setSubPickerStatus] = useState<string>("");
+  const [subPickerBusy, setSubPickerBusy] = useState(false);
+  const [subLangQuery, setSubLangQuery] = useState("");
+  const [showSubFiles, setShowSubFiles] = useState(false);
+  const [triedSubUrls, setTriedSubUrls] = useState<string[]>([]);
   const [addonSubError, setAddonSubError] = useState("");
   const subPos = settings.subPos ?? 92;
   const subScale = settings.subScale ?? 1.0;
@@ -118,6 +125,91 @@ export const PlayerOverlay: React.FC<Props> = ({
   const [now, setNow] = useState(() => new Date());
   const hideTimer = useRef<number | undefined>(undefined);
   const lastThumbRef = useRef(0);
+
+  const langGroups = useMemo(
+    () => groupSubtitlesByLanguage(addonSubtitles, settings.subLangs),
+    [addonSubtitles, settings.subLangs]
+  );
+
+  const filteredLangGroups = useMemo(() => {
+    const q = subLangQuery.trim().toLowerCase();
+    if (!q) return langGroups;
+    return langGroups.filter(
+      (g) => g.name.toLowerCase().includes(q) || g.code.toLowerCase().includes(q)
+    );
+  }, [langGroups, subLangQuery]);
+
+  const activeStream = streams[currentStreamIdx];
+  const streamReleaseText = activeStream
+    ? `${activeStream.release || ""} ${activeStream.raw?.behaviorHints?.filename || ""}`.trim()
+    : title;
+
+  const pickBestForLanguage = async (
+    group: ReturnType<typeof groupSubtitlesByLanguage>[number],
+    skipUrls: string[] = []
+  ) => {
+    setAddonSubError("");
+    setSubPickerBusy(true);
+    setActiveSubLangCode(group.code);
+    setSubPickerStatus(`Verifying best ${group.name} subtitle…`);
+    try {
+      const fpsStr = await mpvApi.getProperty("container-fps");
+      const videoFps = fpsStr ? parseFloat(fpsStr) : undefined;
+      const ranked = rankSubtitleCandidates(group.candidates, {
+        releaseText: streamReleaseText,
+        videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
+      }).filter((c) => !skipUrls.includes(c.url));
+
+      const pool = ranked.length > 0 ? ranked : rankSubtitleCandidates(group.candidates, {
+        releaseText: streamReleaseText,
+        videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
+      });
+
+      const failedUrls: string[] = [];
+      for (const candidate of pool.slice(0, 6)) {
+        try {
+          const verified = await desktopApi.fetchAndVerifySubtitle(
+            candidate.url,
+            duration > 0 ? duration : undefined,
+            Number.isFinite(videoFps) ? videoFps : undefined,
+            candidate.fpsMilli
+          );
+          await mpvApi.command([
+            "sub-add",
+            verified.path,
+            "select",
+            `${group.name} (${candidate.addonName})`,
+            group.code,
+          ]);
+          setActiveAddonSubUrl(candidate.url);
+          setTriedSubUrls([...skipUrls, ...failedUrls, candidate.url]);
+          const syncTag = verified.resync_note ? ` · ${verified.resync_note}` : "";
+          setSubPickerStatus(
+            `${group.name} · Verified (${candidate.addonName} · ${verified.cue_count} cues)${syncTag}`
+          );
+          setSubPickerBusy(false);
+          return;
+        } catch {
+          failedUrls.push(candidate.url);
+        }
+      }
+      setAddonSubError(`No working ${group.name} subtitle passed verification`);
+      setSubPickerStatus("");
+    } catch (err: any) {
+      setAddonSubError(err?.message || "Failed to verify subtitle");
+      setSubPickerStatus("");
+    } finally {
+      setSubPickerBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    setActiveAddonSubUrl(null);
+    setActiveSubLangCode(null);
+    setSubPickerStatus("");
+    setTriedSubUrls([]);
+    setShowSubFiles(false);
+  }, [currentStreamIdx, title]);
 
   useEffect(() => {
     return () => {
@@ -510,11 +602,43 @@ export const PlayerOverlay: React.FC<Props> = ({
           ))}
 
           <div style={{ fontSize: 12, color: "var(--text-dim)", margin: "12px 0 6px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span>ADDON SUBTITLES</span>
-            {addonSubtitles.length > 0 && (
-              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{addonSubtitles.length} found</span>
+            <span>SUBTITLE LANGUAGE (AUTO-MATCH)</span>
+            {langGroups.length > 0 && (
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {langGroups.length} languages · {addonSubtitles.length} files
+              </span>
             )}
           </div>
+          {subPickerStatus && (
+            <div
+              style={{
+                fontSize: 11.5,
+                color: "var(--accent, #e5a00d)",
+                background: "rgba(255,255,255,0.05)",
+                borderRadius: 6,
+                padding: "6px 8px",
+                marginBottom: 8,
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <span>{subPickerStatus}</span>
+              {activeSubLangCode && !subPickerBusy && (
+                <button
+                  className="btn-secondary"
+                  style={{ padding: "2px 8px", fontSize: 11, whiteSpace: "nowrap" }}
+                  onClick={() => {
+                    const grp = langGroups.find((g) => g.code === activeSubLangCode);
+                    if (grp) pickBestForLanguage(grp, triedSubUrls);
+                  }}
+                >
+                  Try Next
+                </button>
+              )}
+            </div>
+          )}
           {addonSubsLoading && addonSubtitles.length === 0 ? (
             <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>
               Searching subtitle addons…
@@ -524,47 +648,99 @@ export const PlayerOverlay: React.FC<Props> = ({
               No addon subtitles found
             </div>
           ) : (
-            <div style={{ maxHeight: 190, overflowY: "auto", marginBottom: 6 }}>
-              {addonSubtitles.map((sub) => (
-                <button
-                  key={`${sub.addonName}-${sub.url}`}
-                  className={`tab-btn ${activeAddonSubUrl === sub.url ? "active" : ""}`}
-                  style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
-                  onClick={async () => {
-                    setAddonSubError("");
-                    try {
-                      await mpvApi.command([
-                        "sub-add",
-                        sub.url,
-                        "select",
-                        `${sub.lang.toUpperCase()} (${sub.addonName})`,
-                        sub.lang,
-                      ]);
-                      setActiveAddonSubUrl(sub.url);
-                    } catch (err: any) {
-                      setAddonSubError(err?.message || "Failed to load addon subtitle");
-                    }
-                  }}
-                >
-                  <div>
-                    [{sub.lang.toUpperCase()}] {sub.addonName}
-                  </div>
-                  {sub.label && (
-                    <div
-                      style={{
-                        fontSize: 11,
-                        color: "var(--text-muted)",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {sub.label}
+            <>
+              <input
+                className="input-field"
+                style={{ width: "100%", padding: "6px 10px", fontSize: 12.5, marginBottom: 8 }}
+                placeholder="Filter language (e.g. Korean, English)…"
+                value={subLangQuery}
+                onChange={(e) => setSubLangQuery(e.target.value)}
+              />
+              <div style={{ maxHeight: 190, overflowY: "auto", marginBottom: 6 }}>
+                {filteredLangGroups.map((grp) => (
+                  <button
+                    key={grp.code}
+                    className={`tab-btn ${activeSubLangCode === grp.code ? "active" : ""}`}
+                    disabled={subPickerBusy}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      marginBottom: 6,
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                    onClick={() => pickBestForLanguage(grp, [])}
+                  >
+                    <span>{grp.name}</span>
+                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {grp.count} {grp.count === 1 ? "file" : "files"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {activeSubLangCode && (
+                <div style={{ marginBottom: 6 }}>
+                  <button
+                    className="btn-secondary"
+                    style={{ width: "100%", fontSize: 11.5, padding: "4px 8px" }}
+                    onClick={() => setShowSubFiles((v) => !v)}
+                  >
+                    {showSubFiles ? "Hide individual files" : "Browse individual files"}
+                  </button>
+                  {showSubFiles && (
+                    <div style={{ maxHeight: 140, overflowY: "auto", marginTop: 6 }}>
+                      {rankSubtitleCandidates(
+                        langGroups.find((g) => g.code === activeSubLangCode)?.candidates || [],
+                        { releaseText: streamReleaseText }
+                      ).map((sub) => (
+                        <button
+                          key={`${sub.addonName}-${sub.url}`}
+                          className={`tab-btn ${activeAddonSubUrl === sub.url ? "active" : ""}`}
+                          style={{ width: "100%", textAlign: "left", marginBottom: 4, fontSize: 11.5 }}
+                          onClick={async () => {
+                            setAddonSubError("");
+                            setSubPickerBusy(true);
+                            try {
+                              const fpsStr = await mpvApi.getProperty("container-fps");
+                              const videoFps = fpsStr ? parseFloat(fpsStr) : undefined;
+                              const verified = await desktopApi.fetchAndVerifySubtitle(
+                                sub.url,
+                                duration > 0 ? duration : undefined,
+                                Number.isFinite(videoFps) ? videoFps : undefined,
+                                sub.fpsMilli
+                              );
+                              await mpvApi.command([
+                                "sub-add",
+                                verified.path,
+                                "select",
+                                `${sub.lang.toUpperCase()} (${sub.addonName})`,
+                                sub.lang,
+                              ]);
+                              setActiveAddonSubUrl(sub.url);
+                              setSubPickerStatus(
+                                `${sub.addonName} · ${verified.cue_count} cues${verified.resync_note ? ` · ${verified.resync_note}` : ""}`
+                              );
+                            } catch (err: any) {
+                              setAddonSubError(err?.message || "Failed to load subtitle");
+                            } finally {
+                              setSubPickerBusy(false);
+                            }
+                          }}
+                        >
+                          <div>{sub.addonName}</div>
+                          {sub.label && (
+                            <div style={{ fontSize: 10.5, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {sub.label}
+                            </div>
+                          )}
+                        </button>
+                      ))}
                     </div>
                   )}
-                </button>
-              ))}
-            </div>
+                </div>
+              )}
+            </>
           )}
 
           <div className="setting-row">

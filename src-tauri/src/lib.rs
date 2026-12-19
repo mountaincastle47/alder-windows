@@ -139,6 +139,7 @@ pub fn run() {
             pick_media_file,
             pick_subtitle_file,
             smi::prepare_subtitle_file,
+            smi::fetch_and_verify_subtitle,
         ])
         .setup(move |app| {
             let main_win = app

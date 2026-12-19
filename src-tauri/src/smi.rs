@@ -328,6 +328,250 @@ pub fn prepare_subtitle_file(path: String) -> Result<String, String> {
     Ok(out_path.to_string_lossy().into_owned())
 }
 
+#[derive(serde::Serialize)]
+pub struct VerifiedSubtitleResult {
+    pub path: String,
+    pub cue_count: usize,
+    pub resync_note: Option<String>,
+}
+
+fn parse_srt_timestamp_ms(s: &str) -> Option<u64> {
+    let trimmed = s.trim();
+    let (hms, ms_str) = trimmed.split_once(',').or_else(|| trimmed.split_once('.'))?;
+    let mut parts = hms.split(':');
+    let p1 = parts.next()?.trim().parse::<u64>().ok()?;
+    let p2 = parts.next()?.trim().parse::<u64>().ok()?;
+    let (h, m, sec) = if let Some(p3_str) = parts.next() {
+        let p3 = p3_str.trim().parse::<u64>().ok()?;
+        (p1, p2, p3)
+    } else {
+        (0, p1, p2)
+    };
+    let ms_digits: String = ms_str.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if ms_digits.is_empty() {
+        return None;
+    }
+    let ms = match ms_digits.len() {
+        1 => ms_digits.parse::<u64>().ok()? * 100,
+        2 => ms_digits.parse::<u64>().ok()? * 10,
+        _ => ms_digits[..3].parse::<u64>().ok()?,
+    };
+    Some(h * 3_600_000 + m * 60_000 + sec * 1_000 + ms)
+}
+
+fn format_vtt_time(ms: u64) -> String {
+    let hours = ms / 3_600_000;
+    let minutes = (ms % 3_600_000) / 60_000;
+    let seconds = (ms % 60_000) / 1_000;
+    let millis = ms % 1_000;
+    format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
+}
+
+fn inspect_and_maybe_rescale_srt_vtt(
+    text: &str,
+    is_vtt: bool,
+    video_duration_sec: Option<f64>,
+    video_fps: Option<f64>,
+    sub_fps_milli: Option<u32>,
+) -> Result<(String, usize, Option<String>), String> {
+    let mut cue_count = 0usize;
+    let mut max_end_ms = 0u64;
+
+    for line in text.lines() {
+        if let Some((left, right)) = line.split_once("-->") {
+            let right_ts = right.split_whitespace().next().unwrap_or(right);
+            if let (Some(start), Some(end)) = (
+                parse_srt_timestamp_ms(left),
+                parse_srt_timestamp_ms(right_ts),
+            ) {
+                cue_count += 1;
+                if end > max_end_ms {
+                    max_end_ms = end;
+                } else if start > max_end_ms {
+                    max_end_ms = start;
+                }
+            }
+        }
+    }
+
+    if cue_count < 5 {
+        return Err(format!("Subtitle has too few valid cues ({cue_count})"));
+    }
+
+    let last_sec = max_end_ms as f64 / 1000.0;
+    if let Some(dur) = video_duration_sec.filter(|d| *d > 60.0) {
+        if last_sec < dur * 0.25 || last_sec > dur * 1.45 {
+            return Err(format!(
+                "Subtitle duration ({:.0}s) does not match video ({:.0}s)",
+                last_sec, dur
+            ));
+        }
+    }
+
+    let mut scale_info: Option<(f64, String)> = None;
+    if let (Some(vfps), Some(sfps_m)) = (video_fps.filter(|f| *f > 1.0), sub_fps_milli.filter(|m| *m > 1000)) {
+        let sfps = sfps_m as f64 / 1000.0;
+        if (sfps - 25.0).abs() < 0.1 && (vfps - 23.976).abs() < 0.15 {
+            scale_info = Some((25.0 / 23.976, "Auto-synced 25→23.976fps".into()));
+        } else if (sfps - 23.976).abs() < 0.15 && (vfps - 25.0).abs() < 0.1 {
+            scale_info = Some((23.976 / 25.0, "Auto-synced 23.976→25fps".into()));
+        } else if (sfps - 25.0).abs() < 0.1 && (vfps - 24.0).abs() < 0.1 {
+            scale_info = Some((25.0 / 24.0, "Auto-synced 25→24fps".into()));
+        } else if (sfps - 24.0).abs() < 0.1 && (vfps - 25.0).abs() < 0.1 {
+            scale_info = Some((24.0 / 25.0, "Auto-synced 24→25fps".into()));
+        }
+    } else if let (Some(dur), Some(vfps)) = (video_duration_sec.filter(|d| *d > 120.0), video_fps.filter(|f| *f > 1.0)) {
+        let ratio = last_sec / dur;
+        if (0.935..=0.970).contains(&ratio) && (vfps - 23.976).abs() < 0.15 {
+            scale_info = Some((25.0 / 23.976, "Auto-synced 25→23.976fps".into()));
+        } else if (1.030..=1.065).contains(&ratio) && (vfps - 25.0).abs() < 0.1 {
+            scale_info = Some((23.976 / 25.0, "Auto-synced 23.976→25fps".into()));
+        }
+    }
+
+    let Some((scale, note)) = scale_info else {
+        return Ok((text.to_owned(), cue_count, None));
+    };
+
+    let mut out = String::with_capacity(text.len() + 64);
+    for line in text.lines() {
+        if let Some((left, right)) = line.split_once("-->") {
+            let mut right_parts = right.trim_start().splitn(2, char::is_whitespace);
+            let right_ts = right_parts.next().unwrap_or("");
+            let right_rest = right_parts.next().unwrap_or("");
+            if let (Some(start), Some(end)) = (
+                parse_srt_timestamp_ms(left),
+                parse_srt_timestamp_ms(right_ts),
+            ) {
+                let ns = ((start as f64) * scale).round() as u64;
+                let ne = (((end as f64) * scale).round() as u64).max(ns + 200);
+                let fmt = if is_vtt { format_vtt_time } else { format_srt_time };
+                out.push_str(&fmt(ns));
+                out.push_str(" --> ");
+                out.push_str(&fmt(ne));
+                if !right_rest.trim().is_empty() {
+                    out.push(' ');
+                    out.push_str(right_rest.trim());
+                }
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    Ok((out, cue_count, Some(note)))
+}
+
+pub fn verify_and_resync_subtitle_bytes(
+    bytes: &[u8],
+    video_duration_sec: Option<f64>,
+    video_fps: Option<f64>,
+    sub_fps_milli: Option<u32>,
+) -> Result<(String, String, usize, Option<String>), String> {
+    if bytes.is_empty() {
+        return Err("Empty subtitle response".into());
+    }
+    let text = decode_text_bytes(bytes);
+    let trimmed = text.trim_start();
+    let head_lower: String = trimmed.chars().take(128).collect::<String>().to_ascii_lowercase();
+    if head_lower.starts_with("<!doctype")
+        || head_lower.starts_with("<html")
+        || head_lower.starts_with("{\"error")
+    {
+        return Err("Subtitle host returned an error page instead of subtitles".into());
+    }
+
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<sami") || lower.contains("<sync ") {
+        let srt = convert_smi_to_srt(&text);
+        let (final_srt, count, note) = inspect_and_maybe_rescale_srt_vtt(
+            &srt,
+            false,
+            video_duration_sec,
+            video_fps,
+            sub_fps_milli,
+        )?;
+        return Ok(("srt".into(), final_srt, count, note));
+    }
+
+    if lower.contains("[script info]") && lower.contains("dialogue:") {
+        let count = text
+            .lines()
+            .filter(|l| l.trim_start().to_ascii_lowercase().starts_with("dialogue:"))
+            .count();
+        if count < 5 {
+            return Err(format!("ASS/SSA subtitle has too few cues ({count})"));
+        }
+        return Ok(("ass".into(), text, count, None));
+    }
+
+    let is_vtt = trimmed.starts_with("WEBVTT");
+    let ext = if is_vtt { "vtt" } else { "srt" };
+    let (final_text, count, note) = inspect_and_maybe_rescale_srt_vtt(
+        &text,
+        is_vtt,
+        video_duration_sec,
+        video_fps,
+        sub_fps_milli,
+    )?;
+    Ok((ext.into(), final_text, count, note))
+}
+
+#[tauri::command]
+pub async fn fetch_and_verify_subtitle(
+    url: String,
+    video_duration_sec: Option<f64>,
+    video_fps: Option<f64>,
+    sub_fps_milli: Option<u32>,
+) -> Result<VerifiedSubtitleResult, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("Alder/1.0")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Subtitle download failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Subtitle HTTP {}", resp.status()));
+    }
+
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading subtitle bytes: {e}"))?;
+
+    let (ext, normalized, cue_count, resync_note) = verify_and_resync_subtitle_bytes(
+        &bytes,
+        video_duration_sec,
+        video_fps,
+        sub_fps_milli,
+    )?;
+
+    let out_dir = std::env::temp_dir().join("alder_subs");
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("Failed to create subtitle temp dir: {e}"))?;
+
+    let mut hasher = DefaultHasher::new();
+    url.hash(&mut hasher);
+    resync_note.hash(&mut hasher);
+    let out_path = out_dir.join(format!("verified_{:x}.{ext}", hasher.finish()));
+    std::fs::write(&out_path, normalized.as_bytes())
+        .map_err(|e| format!("Failed to write verified subtitle: {e}"))?;
+
+    Ok(VerifiedSubtitleResult {
+        path: out_path.to_string_lossy().into_owned(),
+        cue_count,
+        resync_note,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +604,19 @@ Hello<br>World &amp; Friends!
         // "안녕" in CP949: 0xBE 0xC8 0xB3 0xE7
         let cp949 = [0xBE, 0xC8, 0xB3, 0xE7];
         assert_eq!(decode_text_bytes(&cp949), "안녕");
+    }
+
+    #[test]
+    fn rejects_html_error_page_and_rescales_pal_to_ntsc() {
+        assert!(verify_and_resync_subtitle_bytes(b"<!DOCTYPE html><html>error</html>", None, None, None).is_err());
+
+        let srt = "1\n00:01:00,000 --> 00:01:02,000\nLine 1\n\n2\n00:02:00,000 --> 00:02:02,000\nLine 2\n\n3\n00:03:00,000 --> 00:03:02,000\nLine 3\n\n4\n00:04:00,000 --> 00:04:02,000\nLine 4\n\n5\n00:10:00,000 --> 00:10:02,000\nLine 5\n";
+        let (ext, resynced, count, note) =
+            verify_and_resync_subtitle_bytes(srt.as_bytes(), Some(628.0), Some(23.976), Some(25000)).unwrap();
+        assert_eq!(ext, "srt");
+        assert_eq!(count, 5);
+        assert_eq!(note.as_deref(), Some("Auto-synced 25→23.976fps"));
+        // 10:00 (600s) * (25 / 23.976) ≈ 625.626s = 00:10:25,626
+        assert!(resynced.contains("00:10:25,6"));
     }
 }
