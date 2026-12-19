@@ -1,6 +1,6 @@
 import { TtlCache } from "./cache";
 import { fetchJson } from "./http";
-import type { MetaDetail, MetaPreview, RawStream, StremioAddon, VideoEpisode } from "./types";
+import type { AddonSubtitle, MetaDetail, MetaPreview, RawStream, StremioAddon, VideoEpisode } from "./types";
 
 const catalogCache = new TtlCache<MetaPreview[]>(5 * 60_000, 120);
 const metaCache = new TtlCache<MetaDetail | null>(10 * 60_000, 150);
@@ -90,9 +90,10 @@ export async function setAddons(
 }
 
 export async function fetchAddonManifest(transportUrl: string): Promise<StremioAddon> {
-  const manifestUrl = transportUrl.endsWith("/manifest.json")
-    ? transportUrl
-    : `${transportUrl.replace(/\/+$/, "")}/manifest.json`;
+  const normalized = transportUrl.trim().replace(/^stremio:\/\//i, "https://");
+  const manifestUrl = normalized.endsWith("/manifest.json")
+    ? normalized
+    : `${normalized.replace(/\/+$/, "")}/manifest.json`;
   const manifest = await fetchJson<any>(manifestUrl, { timeoutMs: 8000 });
   return {
     transportUrl: manifestUrl,
@@ -134,7 +135,18 @@ export async function saveLibraryItem(
 }
 
 function addonBase(transportUrl: string): string {
-  return transportUrl.replace(/\/manifest\.json$/i, "").replace(/\/+$/, "");
+  return transportUrl
+    .trim()
+    .replace(/^stremio:\/\//i, "https://")
+    .replace(/\/manifest\.json$/i, "")
+    .replace(/\/+$/, "");
+}
+
+/**
+ * Stremio Addon Protocol keeps `:` unencoded in video/meta IDs (e.g. `tt0121955:23:9`).
+ */
+export function encodeStremioId(id: string): string {
+  return encodeURIComponent(id).replace(/%3A/gi, ":");
 }
 
 export function addonSupportsResource(
@@ -147,17 +159,25 @@ export function addonSupportsResource(
   for (const r of resources) {
     if (typeof r === "string") {
       if (r === resourceName) {
-        if (!type || !addon.manifest.types || addon.manifest.types.includes(type)) {
-          return true;
-        }
+        const types = addon.manifest.types;
+        const typeOk = !type || !types || types.length === 0 || types.includes(type);
+        const prefixes = addon.manifest.idPrefixes;
+        const prefixOk =
+          !id ||
+          !prefixes ||
+          prefixes.length === 0 ||
+          prefixes.some((p) => id.startsWith(p));
+        if (typeOk && prefixOk) return true;
       }
     } else if (r.name === resourceName) {
-      const typeOk = !type || !r.types || r.types.includes(type);
+      const types = r.types && r.types.length > 0 ? r.types : addon.manifest.types;
+      const typeOk = !type || !types || types.length === 0 || types.includes(type);
+      const prefixes = r.idPrefixes;
       const prefixOk =
         !id ||
-        !r.idPrefixes ||
-        r.idPrefixes.length === 0 ||
-        r.idPrefixes.some((p) => id.startsWith(p));
+        !prefixes ||
+        prefixes.length === 0 ||
+        prefixes.some((p) => id.startsWith(p));
       if (typeOk && prefixOk) return true;
     }
   }
@@ -204,7 +224,7 @@ export async function fetchMeta(
     async () => {
       for (const addon of list) {
         try {
-          const url = `${addonBase(addon.transportUrl)}/meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
+          const url = `${addonBase(addon.transportUrl)}/meta/${encodeURIComponent(type)}/${encodeStremioId(id)}.json`;
           const json = await fetchJson<{ meta?: MetaDetail }>(url, { timeoutMs: 7000 });
           if (json.meta && json.meta.name) {
             return json.meta;
@@ -232,8 +252,8 @@ export async function fetchStreams(
     async () => {
       const results = await Promise.allSettled(
         streamAddons.map(async (addon) => {
-          const url = `${addonBase(addon.transportUrl)}/stream/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
-          const json = await fetchJson<{ streams?: RawStream[] }>(url, { timeoutMs: 14000 });
+          const url = `${addonBase(addon.transportUrl)}/stream/${encodeURIComponent(type)}/${encodeStremioId(id)}.json`;
+          const json = await fetchJson<{ streams?: RawStream[] }>(url, { timeoutMs: 25000 });
           return (json.streams ?? []).map((stream) => ({
             addonName: addon.manifest.name,
             stream,
@@ -376,6 +396,164 @@ export function parseVideoId(videoId?: string): { season?: number; episode?: num
     }
   }
   return {};
+}
+
+const ISO_LANG_GROUPS: string[][] = [
+  ["en", "eng"],
+  ["ko", "kor"],
+  ["ja", "jpn"],
+  ["es", "spa"],
+  ["fr", "fre", "fra"],
+  ["de", "ger", "deu"],
+  ["it", "ita"],
+  ["pt", "por"],
+  ["ru", "rus"],
+  ["zh", "chi", "zho"],
+  ["ar", "ara"],
+  ["hi", "hin"],
+  ["nl", "dut", "nld"],
+  ["pl", "pol"],
+  ["tr", "tur"],
+  ["vi", "vie"],
+  ["th", "tha"],
+  ["id", "ind"],
+];
+
+function normalizeLangGroup(lang: string): string {
+  const clean = lang.trim().toLowerCase().split(/[-_]/)[0];
+  for (const grp of ISO_LANG_GROUPS) {
+    if (grp.includes(clean)) return grp[0];
+  }
+  return clean;
+}
+
+export function sortAddonSubtitles(
+  subs: AddonSubtitle[],
+  preferredLangs?: string
+): AddonSubtitle[] {
+  const prefs = (preferredLangs || "eng,en")
+    .split(",")
+    .map((s) => normalizeLangGroup(s))
+    .filter(Boolean);
+  if (!prefs.includes("en")) prefs.push("en");
+
+  const rank = (lang: string): number => {
+    const g = normalizeLangGroup(lang);
+    const idx = prefs.indexOf(g);
+    return idx >= 0 ? idx : prefs.length;
+  };
+
+  return [...subs].sort((a, b) => {
+    const ra = rank(a.lang);
+    const rb = rank(b.lang);
+    if (ra !== rb) return ra - rb;
+    return a.lang.localeCompare(b.lang);
+  });
+}
+
+export async function fetchSubtitles(
+  addons: StremioAddon[],
+  type: string,
+  videoId: string,
+  opts?: {
+    filename?: string;
+    videoSize?: number;
+    inlineSubtitles?: Array<{ id?: string; url: string; lang: string }>;
+    preferredLangs?: string;
+  }
+): Promise<AddonSubtitle[]> {
+  const subAddons = addons.filter((a) =>
+    addonSupportsResource(a, "subtitles", type, videoId)
+  );
+
+  const extraParts: string[] = [];
+  if (opts?.videoSize && opts.videoSize > 0) {
+    extraParts.push(`videoSize=${opts.videoSize}`);
+  }
+  if (opts?.filename) {
+    extraParts.push(`filename=${encodeURIComponent(opts.filename)}`);
+  }
+  const extraStr = extraParts.length > 0 ? `/${extraParts.join("&")}` : "";
+
+  const results = await Promise.allSettled(
+    subAddons.map(async (addon) => {
+      const base = addonBase(addon.transportUrl);
+      const bareUrl = `${base}/subtitles/${encodeURIComponent(type)}/${encodeStremioId(videoId)}.json`;
+      const primaryUrl = extraStr
+        ? `${base}/subtitles/${encodeURIComponent(type)}/${encodeStremioId(videoId)}${extraStr}.json`
+        : bareUrl;
+
+      let rawSubs: any[] = [];
+      try {
+        const json = await fetchJson<{ subtitles?: any[] }>(primaryUrl, {
+          timeoutMs: 10000,
+        });
+        rawSubs = Array.isArray(json.subtitles) ? json.subtitles : [];
+      } catch {
+        rawSubs = [];
+      }
+
+      if (rawSubs.length === 0 && extraStr) {
+        try {
+          const fallbackJson = await fetchJson<{ subtitles?: any[] }>(bareUrl, {
+            timeoutMs: 10000,
+          });
+          rawSubs = Array.isArray(fallbackJson.subtitles)
+            ? fallbackJson.subtitles
+            : [];
+        } catch {
+          rawSubs = [];
+        }
+      }
+
+      return rawSubs
+        .filter((s) => typeof s?.url === "string" && s.url.length > 0)
+        .map(
+          (s, i): AddonSubtitle => ({
+            id: String(s.id ?? `${addon.manifest.id}-${i}`),
+            url: s.url,
+            lang: String(s.lang ?? "und"),
+            addonName: addon.manifest.name,
+            label:
+              typeof s.subtitleFileName === "string"
+                ? s.subtitleFileName
+                : typeof s.movieReleaseName === "string"
+                ? s.movieReleaseName
+                : undefined,
+          })
+        );
+    })
+  );
+
+  const merged: AddonSubtitle[] = [];
+  if (opts?.inlineSubtitles) {
+    for (let i = 0; i < opts.inlineSubtitles.length; i++) {
+      const s = opts.inlineSubtitles[i];
+      if (s?.url) {
+        merged.push({
+          id: String(s.id ?? `stream-sub-${i}`),
+          url: s.url,
+          lang: String(s.lang ?? "und"),
+          addonName: "Stream",
+        });
+      }
+    }
+  }
+  for (const r of results) {
+    if (r.status === "fulfilled") {
+      merged.push(...r.value);
+    }
+  }
+
+  const deduped: AddonSubtitle[] = [];
+  const seen = new Set<string>();
+  for (const s of merged) {
+    if (!seen.has(s.url)) {
+      seen.add(s.url);
+      deduped.push(s);
+    }
+  }
+  return sortAddonSubtitles(deduped, opts?.preferredLangs);
 }
 
 export function findNextEpisode(

@@ -175,6 +175,10 @@ export const desktopApi = {
     if (!isTauri()) return null;
     return invoke<string | null>("pick_subtitle_file");
   },
+  async prepareSubtitleFile(path: string): Promise<string> {
+    if (!isTauri()) return path;
+    return invoke<string>("prepare_subtitle_file", { path });
+  },
   async setRtxVsrPersisted(enabled: boolean): Promise<void> {
     if (!isTauri()) return;
     await invoke("set_rtx_vsr_persisted", { enabled });

@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "alder-windows"
-version = "1.0.23"
+version = "1.0.24"
 dependencies = [
  "dirs 5.0.1",
  "discord-rich-presence",

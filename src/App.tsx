@@ -29,6 +29,7 @@ import {
   fetchCatalog,
   fetchMeta,
   fetchStreams,
+  fetchSubtitles,
   findNextEpisode,
   getAddons,
   getLibrary,
@@ -51,6 +52,7 @@ import {
   type MkvChapter,
 } from "./services/timelineMarkers";
 import type {
+  AddonSubtitle,
   MetaPreview,
   MpvTrack,
   Profile,
@@ -113,6 +115,8 @@ export const App: React.FC = () => {
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [tracks, setTracks] = useState<MpvTrack[]>([]);
+  const [addonSubtitles, setAddonSubtitles] = useState<AddonSubtitle[]>([]);
+  const [addonSubsLoading, setAddonSubsLoading] = useState(false);
   const [mkvChapters, setMkvChapters] = useState<MkvChapter[]>([]);
   const [markers, setMarkers] = useState<TimelineMarker[]>([]);
   const [rtxVsrActive, setRtxVsrActive] = useState(false);
@@ -461,6 +465,24 @@ export const App: React.FC = () => {
       }, FAILOVER_STALL_MS);
 
       await mpvApi.load(target.url, resumeSecs, updated.title, target.headers);
+      setAddonSubtitles([]);
+      setAddonSubsLoading(true);
+      fetchSubtitles(addons, updated.item.type, updated.videoId, {
+        filename: target.raw.behaviorHints?.filename,
+        inlineSubtitles: target.raw.subtitles,
+        preferredLangs: activeProfile?.settings.subLangs,
+      })
+        .then((subs) => {
+          if (sessionRef.current?.videoId === updated.videoId) {
+            setAddonSubtitles(subs);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (sessionRef.current?.videoId === updated.videoId) {
+            setAddonSubsLoading(false);
+          }
+        });
       if (activeProfile) applySettingsToMpv(activeProfile.settings, Boolean(updated.isBinge));
       const parsedMeta = parseVideoId(updated.videoId);
       mpvApi.command([
@@ -478,7 +500,7 @@ export const App: React.FC = () => {
         updated.subtitle || `${target.quality} · Alder`
       );
     },
-    [activeProfile, applySettingsToMpv]
+    [activeProfile, addons, applySettingsToMpv]
   );
 
   // Press Play, It Plays (Alder)
@@ -898,8 +920,11 @@ export const App: React.FC = () => {
         const files = e.payload || [];
         for (const f of files) {
           const lower = f.toLowerCase();
-          if (/\.(srt|ass|ssa|vtt|sub)$/.test(lower)) {
-            mpvApi.command(["sub-add", f]);
+          if (/\.(srt|ass|ssa|vtt|sub|smi|sami)$/.test(lower)) {
+            desktopApi
+              .prepareSubtitleFile(f)
+              .then((prepared) => mpvApi.command(["sub-add", prepared, "select"]))
+              .catch(() => mpvApi.command(["sub-add", f, "select"]));
           } else if (/\.(mp4|mkv|avi|mov|webm|m4v|ts|mp3|flac)$/.test(lower)) {
             const name = f.split(/[\\/]/).pop() || "Local File";
             const isEp = /(?:s\d{1,2}e\d{1,2}|\d{1,2}x\d{2}|episode|ep\.?\s*\d+)/i.test(name);
@@ -1212,6 +1237,8 @@ export const App: React.FC = () => {
           muted={muted}
           speed={speed}
           tracks={tracks}
+          addonSubtitles={addonSubtitles}
+          addonSubsLoading={addonSubsLoading}
           markers={markers}
           rtxVsrActive={rtxVsrActive}
           rtxVsrPersisted={rtxVsrPersisted}

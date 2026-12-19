@@ -61,6 +61,7 @@ export interface StremioAddon {
     version?: string;
     description?: string;
     logo?: string;
+    idPrefixes?: string[];
     resources?: Array<string | { name: string; types?: string[]; idPrefixes?: string[] }>;
     types?: string[];
     catalogs?: Array<{
@@ -132,6 +133,7 @@ export interface RawStream {
   infoHash?: string;
   fileIdx?: number;
   externalUrl?: string;
+  subtitles?: Array<{ id?: string; url: string; lang: string }>;
   behaviorHints?: {
     bingeGroup?: string;
     filename?: string;
@@ -140,6 +142,14 @@ export interface RawStream {
       request?: Record<string, string>;
     };
   };
+}
+
+export interface AddonSubtitle {
+  id: string;
+  url: string;
+  lang: string;
+  addonName: string;
+  label?: string;
 }
 
 export interface RankedStream {

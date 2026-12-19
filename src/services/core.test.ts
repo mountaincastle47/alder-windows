@@ -5,12 +5,15 @@ import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
 import { autoOutroWindowMs, findActiveSkippableMarker, mergeTimelineMarkers, shouldAutoSkipIntro, shouldAutoSkipOutro } from "./timelineMarkers";
 import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
 import {
+  addonSupportsResource,
   buildStremioLibraryPutItem,
   computeSafeResumeSecs,
+  encodeStremioId,
   findNextEpisode,
   isNextEpisodePendingRaw,
   normalizeLibraryTimeSec,
   parseVideoId,
+  sortAddonSubtitles,
 } from "./stremio";
 
 describe("StreamsResolver", () => {
@@ -427,5 +430,51 @@ describe("Binge & Verified/Auto Intro Skip Policy", () => {
     expect(autoOutroWindowMs(1_320_000)).toBe(52_800);
     expect(autoOutroWindowMs(300_000)).toBe(30_000);
     expect(autoOutroWindowMs(3_600_000)).toBe(90_000);
+  });
+});
+
+describe("Stremio Addon Protocol & Subtitles", () => {
+  it("preserves colons in Stremio video/meta IDs while encoding unsafe chars", () => {
+    expect(encodeStremioId("tt0121955:23:9")).toBe("tt0121955:23:9");
+    expect(encodeStremioId("kitsu:12345:1")).toBe("kitsu:12345:1");
+  });
+
+  it("matches OpenSubtitles string resources with manifest idPrefixes and object resources inheriting manifest types", () => {
+    const osAddon = {
+      transportUrl: "https://opensubtitles-v3.strem.io/manifest.json",
+      manifest: {
+        id: "org.stremio.opensubtitlesv3",
+        name: "OpenSubtitles v3",
+        resources: ["subtitles"],
+        types: ["movie", "series"],
+        idPrefixes: ["tt"],
+      },
+    };
+    expect(addonSupportsResource(osAddon, "subtitles", "series", "tt0121955:23:9")).toBe(true);
+    expect(addonSupportsResource(osAddon, "subtitles", "series", "kitsu:12345:1")).toBe(false);
+
+    const objAddon = {
+      transportUrl: "https://subdl.example/manifest.json",
+      manifest: {
+        id: "subdl",
+        name: "SubDL",
+        resources: [{ name: "subtitles" }],
+        types: ["movie", "series"],
+        idPrefixes: ["tt"],
+      },
+    };
+    expect(addonSupportsResource(objAddon, "subtitles", "movie", "tt1375666")).toBe(true);
+  });
+
+  it("sorts preferred subtitle languages and English first", () => {
+    const sorted = sortAddonSubtitles(
+      [
+        { id: "1", url: "https://s/fr", lang: "fre", addonName: "OS" },
+        { id: "2", url: "https://s/en", lang: "eng", addonName: "OS" },
+        { id: "3", url: "https://s/ko", lang: "kor", addonName: "OS" },
+      ],
+      "ko,en"
+    );
+    expect(sorted.map((s) => s.lang)).toEqual(["kor", "eng", "fre"]);
   });
 });

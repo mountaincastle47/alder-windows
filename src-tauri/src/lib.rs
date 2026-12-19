@@ -1,6 +1,7 @@
 mod discord_rpc;
 mod mpv_engine;
 mod settings_ini;
+mod smi;
 mod stremio_proxy;
 
 use discord_rpc::DiscordState;
@@ -65,7 +66,7 @@ fn pick_media_file() -> Option<String> {
 #[tauri::command]
 fn pick_subtitle_file() -> Option<String> {
     rfd::FileDialog::new()
-        .add_filter("Subtitles", &["srt", "ass", "ssa", "vtt", "sub"])
+        .add_filter("Subtitles", &["srt", "ass", "ssa", "vtt", "sub", "smi", "sami"])
         .pick_file()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -137,6 +138,7 @@ pub fn run() {
             get_launch_args,
             pick_media_file,
             pick_subtitle_file,
+            smi::prepare_subtitle_file,
         ])
         .setup(move |app| {
             let main_win = app

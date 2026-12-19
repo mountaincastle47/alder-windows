@@ -18,6 +18,7 @@ import {
 import { desktopApi, mpvApi } from "../services/mpv";
 import { findActiveSkippableMarker } from "../services/timelineMarkers";
 import type {
+  AddonSubtitle,
   Anime4KPreset,
   AudioPreset,
   MpvTrack,
@@ -38,6 +39,8 @@ interface Props {
   muted: boolean;
   speed: number;
   tracks: MpvTrack[];
+  addonSubtitles?: AddonSubtitle[];
+  addonSubsLoading?: boolean;
   markers: TimelineMarker[];
   rtxVsrActive: boolean;
   rtxVsrPersisted?: boolean;
@@ -78,6 +81,8 @@ export const PlayerOverlay: React.FC<Props> = ({
   muted,
   speed,
   tracks,
+  addonSubtitles = [],
+  addonSubsLoading = false,
   markers,
   rtxVsrActive,
   rtxVsrPersisted = false,
@@ -100,6 +105,8 @@ export const PlayerOverlay: React.FC<Props> = ({
   const [drawer, setDrawer] = useState<"none" | "audio" | "video" | "sources">("none");
   const [hoverTime, setHoverTime] = useState<{ x: number; sec: number; marker?: string } | null>(null);
   const [subDelay, setSubDelay] = useState(0);
+  const [activeAddonSubUrl, setActiveAddonSubUrl] = useState<string | null>(null);
+  const [addonSubError, setAddonSubError] = useState("");
   const subPos = settings.subPos ?? 92;
   const subScale = settings.subScale ?? 1.0;
   const subColor = settings.subColor ?? "#FFFFFF";
@@ -458,19 +465,32 @@ export const PlayerOverlay: React.FC<Props> = ({
               className="btn-secondary"
               style={{ padding: "3px 9px", fontSize: 11.5 }}
               onClick={async () => {
+                setAddonSubError("");
                 const path = await desktopApi.pickSubtitleFile();
                 if (path) {
-                  await mpvApi.command(["sub-add", path]);
+                  try {
+                    const prepared = await desktopApi.prepareSubtitleFile(path);
+                    await mpvApi.command(["sub-add", prepared, "select"]);
+                    setActiveAddonSubUrl(null);
+                  } catch (err: any) {
+                    setAddonSubError(err?.message || "Failed to load subtitle file");
+                  }
                 }
               }}
             >
               <FilePlus size={12} /> Load File…
             </button>
           </div>
+          {addonSubError && (
+            <div style={{ fontSize: 11.5, color: "#f87171", marginBottom: 6 }}>{addonSubError}</div>
+          )}
           <button
             className={`tab-btn ${subTracks.every((t) => !t.selected) ? "active" : ""}`}
             style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
-            onClick={() => mpvApi.setProperty("sid", "no")}
+            onClick={() => {
+              setActiveAddonSubUrl(null);
+              mpvApi.setProperty("sid", "no");
+            }}
           >
             Off
           </button>
@@ -479,12 +499,73 @@ export const PlayerOverlay: React.FC<Props> = ({
               key={t.id}
               className={`tab-btn ${t.selected ? "active" : ""}`}
               style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
-              onClick={() => mpvApi.setProperty("sid", String(t.id))}
+              onClick={() => {
+                setActiveAddonSubUrl(null);
+                mpvApi.setProperty("sid", String(t.id));
+              }}
             >
               {t.lang ? `[${t.lang.toUpperCase()}] ` : ""}
               {t.title || `Subtitle ${t.id}`}
             </button>
           ))}
+
+          <div style={{ fontSize: 12, color: "var(--text-dim)", margin: "12px 0 6px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span>ADDON SUBTITLES</span>
+            {addonSubtitles.length > 0 && (
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{addonSubtitles.length} found</span>
+            )}
+          </div>
+          {addonSubsLoading && addonSubtitles.length === 0 ? (
+            <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>
+              Searching subtitle addons…
+            </div>
+          ) : addonSubtitles.length === 0 ? (
+            <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>
+              No addon subtitles found
+            </div>
+          ) : (
+            <div style={{ maxHeight: 190, overflowY: "auto", marginBottom: 6 }}>
+              {addonSubtitles.map((sub) => (
+                <button
+                  key={`${sub.addonName}-${sub.url}`}
+                  className={`tab-btn ${activeAddonSubUrl === sub.url ? "active" : ""}`}
+                  style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
+                  onClick={async () => {
+                    setAddonSubError("");
+                    try {
+                      await mpvApi.command([
+                        "sub-add",
+                        sub.url,
+                        "select",
+                        `${sub.lang.toUpperCase()} (${sub.addonName})`,
+                        sub.lang,
+                      ]);
+                      setActiveAddonSubUrl(sub.url);
+                    } catch (err: any) {
+                      setAddonSubError(err?.message || "Failed to load addon subtitle");
+                    }
+                  }}
+                >
+                  <div>
+                    [{sub.lang.toUpperCase()}] {sub.addonName}
+                  </div>
+                  {sub.label && (
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: "var(--text-muted)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {sub.label}
+                    </div>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="setting-row">
             <span style={{ fontSize: 13 }}>Subtitle Delay</span>
