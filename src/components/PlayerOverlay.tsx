@@ -51,6 +51,8 @@ interface Props {
   rtxVsrReason?: string;
   notifySkipText?: string;
   notifySkipHint?: string;
+  mpvSubDelay?: number;
+  subAutoSyncStatus?: string;
   settings: ProfileSettings;
   streams: RankedStream[];
   currentStreamIdx: number;
@@ -96,6 +98,8 @@ export const PlayerOverlay: React.FC<Props> = ({
   rtxVsrReason = "",
   notifySkipText = "",
   notifySkipHint = "",
+  mpvSubDelay = 0,
+  subAutoSyncStatus = "",
   settings,
   streams,
   currentStreamIdx,
@@ -112,6 +116,9 @@ export const PlayerOverlay: React.FC<Props> = ({
   const [drawer, setDrawer] = useState<"none" | "audio" | "video" | "sources">("none");
   const [hoverTime, setHoverTime] = useState<{ x: number; sec: number; marker?: string } | null>(null);
   const [subDelay, setSubDelay] = useState(0);
+  useEffect(() => {
+    setSubDelay(Number(mpvSubDelay.toFixed(2)));
+  }, [mpvSubDelay]);
   const [activeAddonSubUrl, setActiveAddonSubUrl] = useState<string | null>(null);
   const [activeSubLangCode, setActiveSubLangCode] = useState<string | null>(null);
   const [subPickerStatus, setSubPickerStatus] = useState<string>("");
@@ -187,6 +194,13 @@ export const PlayerOverlay: React.FC<Props> = ({
             candidate.fpsMilli,
             candidate.matchType?.toLowerCase() === "h" ? undefined : refSub?.url
           );
+          // Remove previously added external tracks so we never stack duplicates (--sid=9, --sid=10...)
+          const prevExternal = tracks.filter((t) => t.type === "sub" && t.external);
+          for (const ext of prevExternal) {
+            await mpvApi.command(["sub-remove", String(ext.id)]).catch(() => {});
+          }
+          await mpvApi.setProperty("sub-delay", "0");
+          setSubDelay(0);
           await mpvApi.command([
             "sub-add",
             verified.path,
@@ -753,6 +767,12 @@ export const PlayerOverlay: React.FC<Props> = ({
                                 sub.fpsMilli,
                                 sub.matchType?.toLowerCase() === "h" ? undefined : refSub?.url
                               );
+                              const prevExternal = tracks.filter((t) => t.type === "sub" && t.external);
+                              for (const ext of prevExternal) {
+                                await mpvApi.command(["sub-remove", String(ext.id)]).catch(() => {});
+                              }
+                              await mpvApi.setProperty("sub-delay", "0");
+                              setSubDelay(0);
                               await mpvApi.command([
                                 "sub-add",
                                 verified.path,
@@ -787,8 +807,25 @@ export const PlayerOverlay: React.FC<Props> = ({
           )}
 
           <div className="setting-row">
-            <span style={{ fontSize: 13 }}>Subtitle Delay</span>
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={{ fontSize: 13 }}>Subtitle Delay</span>
+              {subAutoSyncStatus && (
+                <span style={{ fontSize: 11, color: "var(--accent, #e8c99b)" }}>
+                  {subAutoSyncStatus}
+                </span>
+              )}
+            </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                className="btn-secondary"
+                style={{ padding: "4px 8px", fontSize: 11.5 }}
+                title="Re-run live subtitle auto-sync"
+                onClick={() => {
+                  mpvApi.command(["script-message-to", "sub_autosync", "resync"]);
+                }}
+              >
+                Auto
+              </button>
               <button
                 className="btn-secondary"
                 style={{ padding: "4px 10px" }}
@@ -800,7 +837,9 @@ export const PlayerOverlay: React.FC<Props> = ({
               >
                 -0.5s
               </button>
-              <span style={{ fontSize: 12.5, minWidth: 42, textAlign: "center" }}>{subDelay}s</span>
+              <span style={{ fontSize: 12.5, minWidth: 46, textAlign: "center" }}>
+                {subDelay >= 0 ? `+${subDelay}` : subDelay}s
+              </span>
               <button
                 className="btn-secondary"
                 style={{ padding: "4px 10px" }}

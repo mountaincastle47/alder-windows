@@ -131,6 +131,8 @@ export const App: React.FC = () => {
   const [rtxVsrReason, setRtxVsrReason] = useState("");
   const [notifySkipText, setNotifySkipText] = useState("");
   const [notifySkipHint, setNotifySkipHint] = useState("");
+  const [mpvSubDelay, setMpvSubDelay] = useState(0);
+  const [subAutoSyncStatus, setSubAutoSyncStatus] = useState("");
   const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
   const [lowerQualityOffer, setLowerQualityOffer] = useState<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -951,6 +953,10 @@ export const App: React.FC = () => {
           setNotifySkipText(typeof value === "string" ? value : "");
         } else if (name === "user-data/notify-skip-hint") {
           setNotifySkipHint(typeof value === "string" ? value : "");
+        } else if (name === "user-data/sub-autosync-status") {
+          setSubAutoSyncStatus(typeof value === "string" ? value : "");
+        } else if (name === "sub-delay" && typeof value === "number") {
+          setMpvSubDelay(Number(value.toFixed(2)));
         }
       })
       .then((fn) => {
@@ -1365,6 +1371,8 @@ export const App: React.FC = () => {
           rtxVsrReason={rtxVsrReason}
           notifySkipText={notifySkipText}
           notifySkipHint={notifySkipHint}
+          mpvSubDelay={mpvSubDelay}
+          subAutoSyncStatus={subAutoSyncStatus}
           settings={activeProfile.settings}
           streams={session.streams}
           currentStreamIdx={session.currentIdx}

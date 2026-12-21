@@ -631,31 +631,26 @@ export function rankSubtitleCandidates(
 }
 
 /**
- * Pick the best reference subtitle across ALL languages for cross-correlation auto-sync:
- * prefers an exact OpenSubtitles hash match (`m === "h"`), otherwise the highest
- * release-scored candidate with score >= 120.
+ * Pick the best reference subtitle across ALL languages for pre-load cross-correlation:
+ * ONLY trusts a guaranteed video-matched reference — an exact OpenSubtitles hash match
+ * (`m === "h"`) or an inline `"Stream"` subtitle bundled with the stream itself.
+ * Unverified `m === "i"` IMDb subtitles may come from a different edition/cut and are
+ * handled accurately at runtime by live embedded-track / audio-VAD auto-sync instead.
  */
 export function pickBestReferenceSubtitle(
   allSubs: AddonSubtitle[],
   targetUrl: string,
-  ctx: { releaseText?: string; videoId?: string; videoFps?: number }
+  _ctx: { releaseText?: string; videoId?: string; videoFps?: number }
 ): AddonSubtitle | undefined {
   const hashRef = allSubs.find(
     (s) => s.url !== targetUrl && s.matchType?.toLowerCase() === "h"
   );
   if (hashRef) return hashRef;
 
-  let best: AddonSubtitle | undefined;
-  let bestScore = 119;
-  for (const s of allSubs) {
-    if (s.url === targetUrl) continue;
-    const sc = scoreSubtitleCandidate(s, ctx);
-    if (sc > bestScore) {
-      bestScore = sc;
-      best = s;
-    }
-  }
-  return best;
+  const streamRef = allSubs.find(
+    (s) => s.url !== targetUrl && s.addonName === "Stream"
+  );
+  return streamRef;
 }
 
 export function sortAddonSubtitles(

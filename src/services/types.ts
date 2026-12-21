@@ -198,6 +198,7 @@ export interface MpvTrack {
   "demux-channel-count"?: number;
   forced?: boolean;
   default?: boolean;
+  external?: boolean;
 }
 
 export interface EnrichedRatings {

@@ -567,31 +567,113 @@ fn inspect_and_maybe_rescale_srt_vtt(
     Ok((out, cue_count, Some(note)))
 }
 
-fn collect_cue_starts_ms(text: &str) -> Vec<i64> {
-    let mut points = Vec::new();
+fn collect_cue_intervals_ms(text: &str) -> Vec<(i64, i64)> {
+    let mut cues = Vec::new();
     for line in text.lines() {
         if let Some((left, right)) = line.split_once("-->") {
             let right_ts = right.trim_start().split_whitespace().next().unwrap_or("");
             if let (Some(s), Some(e)) = (parse_srt_timestamp_ms(left), parse_srt_timestamp_ms(right_ts)) {
-                points.push(s as i64);
-                if e > s + 400 {
-                    points.push(((s + e) / 2) as i64);
+                let s = s as i64;
+                let e = e as i64;
+                if e > s + 80 && (e - s) <= 25_000 {
+                    cues.push((s, e));
                 }
             }
         }
     }
-    points.sort_unstable();
-    points
+    cues.sort_unstable_by_key(|c| c.0);
+    cues
 }
 
-/// Cross-correlate cue start times of `target_text` against a hash-matched `ref_text`
-/// across PAL/NTSC framerate ratios and offsets in [-45s, +45s].
+fn merge_intervals_ms(mut intervals: Vec<(i64, i64)>) -> (Vec<(i64, i64)>, i64) {
+    if intervals.is_empty() {
+        return (Vec::new(), 0);
+    }
+    intervals.sort_unstable_by_key(|c| c.0);
+    let mut out = Vec::with_capacity(intervals.len());
+    out.push(intervals[0]);
+    for &(s, e) in &intervals[1..] {
+        let last = out.last_mut().unwrap();
+        if s <= last.1 + 20 {
+            if e > last.1 {
+                last.1 = e;
+            }
+        } else {
+            out.push((s, e));
+        }
+    }
+    let total: i64 = out.iter().map(|&(s, e)| e - s).sum();
+    (out, total)
+}
+
+fn speech_f1_score_ms(
+    ref_merged: &[(i64, i64)],
+    ref_total: i64,
+    ref_starts: &[i64],
+    target_scaled: &[(i64, i64)],
+    offset_ms: i64,
+) -> (f64, f64) {
+    if ref_merged.is_empty() || target_scaled.is_empty() {
+        return (0.0, 0.0);
+    }
+    let shifted: Vec<(i64, i64)> = target_scaled
+        .iter()
+        .map(|&(s, e)| (s + offset_ms, e + offset_ms))
+        .collect();
+    let (t_merged, t_total) = merge_intervals_ms(shifted);
+
+    let mut overlap = 0i64;
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < ref_merged.len() && j < t_merged.len() {
+        let (a_s, a_e) = ref_merged[i];
+        let (b_s, b_e) = t_merged[j];
+        let s = a_s.max(b_s);
+        let e = a_e.min(b_e);
+        if e > s {
+            overlap += e - s;
+        }
+        if a_e < b_e {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    let f1 = (2.0 * overlap as f64) / ((ref_total + t_total) as f64 + 1e-6);
+
+    let mut start_sum = 0.0f64;
+    let mut r_idx = 0usize;
+    for &(ts, _) in target_scaled {
+        let s = ts + offset_ms;
+        while r_idx + 1 < ref_starts.len() && ref_starts[r_idx + 1] < s {
+            r_idx += 1;
+        }
+        let mut best_err = (s - ref_starts[r_idx]).abs();
+        if r_idx + 1 < ref_starts.len() {
+            best_err = best_err.min((s - ref_starts[r_idx + 1]).abs());
+        }
+        if best_err < 450 {
+            start_sum += 1.0 - (best_err as f64 / 450.0);
+        }
+    }
+    let start_match = start_sum / (target_scaled.len() as f64);
+    (0.72 * f1 + 0.28 * start_match, f1)
+}
+
+/// Cross-correlate `target_text` against a guaranteed video-matched `ref_text`
+/// across PAL/NTSC framerate ratios and offsets in [-180s, +180s] using a two-stage
+/// Multi-Anchor Vote Histogram + Continuous Speech-Interval F1 matcher.
 pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Option<(f64, i64, String)> {
-    let t_starts = collect_cue_starts_ms(target_text);
-    let r_starts = collect_cue_starts_ms(ref_text);
-    if t_starts.len() < 10 || r_starts.len() < 10 {
+    let t_cues = collect_cue_intervals_ms(target_text);
+    let r_cues = collect_cue_intervals_ms(ref_text);
+    if t_cues.len() < 8 || r_cues.len() < 8 {
         return None;
     }
+
+    let (r_merged, r_total) = merge_intervals_ms(r_cues.clone());
+    if r_total < 4_000 {
+        return None;
+    }
+    let r_starts: Vec<i64> = r_cues.iter().map(|c| c.0).collect();
 
     let scales: &[(f64, &str)] = &[
         (1.0, ""),
@@ -601,77 +683,138 @@ pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Opt
         (24.0 / 25.0, "24→25fps"),
     ];
 
-    const MAX_SHIFT_MS: i64 = 60_000;
-    const BIN_MS: i64 = 200;
+    const MAX_SHIFT_MS: i64 = 180_000;
+    const BIN_MS: i64 = 100;
     const NUM_BINS: usize = ((MAX_SHIFT_MS * 2) / BIN_MS) as usize + 1;
 
-    let mut best_score = 0usize;
+    let mut best_score = 0.0f64;
+    let mut best_f1 = 0.0f64;
     let mut best_scale = 1.0f64;
     let mut best_scale_label = "";
     let mut best_offset_ms = 0i64;
+    let mut best_scale_second = 0.0f64;
 
     for &(scale, label) in scales {
-        let mut bins = vec![0usize; NUM_BINS];
+        let t_scaled: Vec<(i64, i64)> = t_cues
+            .iter()
+            .map(|&(s, e)| {
+                let ns = (s as f64 * scale).round() as i64;
+                let ne = ((e as f64 * scale).round() as i64).max(ns + 100);
+                (ns, ne)
+            })
+            .collect();
+
+        let mut bins = vec![0.0f64; NUM_BINS];
         let mut r_lo = 0usize;
-        for &ts in &t_starts {
-            let scaled = (ts as f64 * scale).round() as i64;
-            while r_lo < r_starts.len() && r_starts[r_lo] < scaled - MAX_SHIFT_MS {
+        for &(ts, te) in &t_scaled {
+            let tm = (ts + te) / 2;
+            while r_lo < r_cues.len() && r_cues[r_lo].0 < ts - MAX_SHIFT_MS - 5_000 {
                 r_lo += 1;
             }
             let mut j = r_lo;
-            while j < r_starts.len() && r_starts[j] <= scaled + MAX_SHIFT_MS {
-                let diff = r_starts[j] - scaled;
-                let idx = ((diff + MAX_SHIFT_MS) / BIN_MS) as usize;
-                if idx < NUM_BINS {
-                    bins[idx] += 1;
+            while j < r_cues.len() && r_cues[j].0 <= ts + MAX_SHIFT_MS + 5_000 {
+                let (rs, re) = r_cues[j];
+                let rm = (rs + re) / 2;
+                for (diff, w) in [(rs - ts, 2.0), (rm - tm, 1.5), (re - te, 1.0)] {
+                    if diff.abs() <= MAX_SHIFT_MS {
+                        let idx = ((diff + MAX_SHIFT_MS + BIN_MS / 2) / BIN_MS) as usize;
+                        if idx < NUM_BINS {
+                            bins[idx] += w;
+                        }
+                    }
                 }
                 j += 1;
             }
         }
 
-        let mut peak_idx = 0usize;
-        let mut peak_val = 0usize;
-        for i in 1..(NUM_BINS - 1) {
-            let v = bins[i - 1] + bins[i] + bins[i + 1];
-            if v > peak_val {
-                peak_val = v;
-                peak_idx = i;
-            }
+        // 5-bin triangular smoothing
+        let mut smooth = vec![0.0f64; NUM_BINS];
+        for i in 0..NUM_BINS {
+            let mut v = bins[i];
+            if i >= 1 { v += 0.75 * bins[i - 1]; }
+            if i + 1 < NUM_BINS { v += 0.75 * bins[i + 1]; }
+            if i >= 2 { v += 0.25 * bins[i - 2]; }
+            if i + 2 < NUM_BINS { v += 0.25 * bins[i + 2]; }
+            smooth[i] = v;
         }
 
-        if peak_val > best_score {
-            let center_diff = (peak_idx as i64) * BIN_MS - MAX_SHIFT_MS;
-            let mut matched_diffs = Vec::new();
-            let mut r_lo2 = 0usize;
-            for &ts in &t_starts {
-                let scaled = (ts as f64 * scale).round() as i64;
-                while r_lo2 < r_starts.len() && r_starts[r_lo2] < scaled + center_diff - 350 {
-                    r_lo2 += 1;
-                }
-                let mut j = r_lo2;
-                while j < r_starts.len() && r_starts[j] <= scaled + center_diff + 350 {
-                    matched_diffs.push(r_starts[j] - scaled);
-                    j += 1;
+        let mut peaks: Vec<(i64, f64)> = Vec::new();
+        for i in 1..(NUM_BINS - 1) {
+            if smooth[i] > 2.0 && smooth[i] >= smooth[i - 1] && smooth[i] >= smooth[i + 1] {
+                peaks.push(((i as i64) * BIN_MS - MAX_SHIFT_MS, smooth[i]));
+            }
+        }
+        peaks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut candidates: Vec<i64> = Vec::new();
+        for (d, _) in peaks {
+            if !candidates.iter().any(|&c| (c - d).abs() < 1_200) {
+                candidates.push(d);
+                if candidates.len() >= 6 {
+                    break;
                 }
             }
-            if !matched_diffs.is_empty() {
-                matched_diffs.sort_unstable();
-                let median_offset = matched_diffs[matched_diffs.len() / 2];
-                best_score = peak_val;
+        }
+        if (scale - 1.0).abs() < 1e-6 && !candidates.iter().any(|&c| c.abs() < 1_200) {
+            candidates.push(0);
+        }
+
+        let mut scale_evals: Vec<(i64, f64, f64)> = Vec::new();
+        for cand in candidates {
+            let mut loc_best_sc = -1.0f64;
+            let mut loc_best_f1 = 0.0f64;
+            let mut loc_best_d = cand;
+            for step in -8..=8 {
+                let d = cand + step * 50;
+                let (sc, f1) = speech_f1_score_ms(&r_merged, r_total, &r_starts, &t_scaled, d);
+                if sc > loc_best_sc {
+                    loc_best_sc = sc;
+                    loc_best_f1 = f1;
+                    loc_best_d = d;
+                }
+            }
+            // Fine 10ms polish
+            let base = loc_best_d;
+            for step in -4..=4 {
+                let d = base + step * 10;
+                let (sc, f1) = speech_f1_score_ms(&r_merged, r_total, &r_starts, &t_scaled, d);
+                if sc > loc_best_sc {
+                    loc_best_sc = sc;
+                    loc_best_f1 = f1;
+                    loc_best_d = d;
+                }
+            }
+            scale_evals.push((loc_best_d, loc_best_sc, loc_best_f1));
+        }
+
+        scale_evals.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some(&(top_d, top_sc, top_f1)) = scale_evals.first() {
+            let runner_up = scale_evals
+                .iter()
+                .skip(1)
+                .find(|&&(d, _, _)| (d - top_d).abs() >= 1_500)
+                .map(|&(_, sc, _)| sc)
+                .unwrap_or(0.0);
+            if top_sc > best_score {
+                best_score = top_sc;
+                best_f1 = top_f1;
                 best_scale = scale;
                 best_scale_label = label;
-                best_offset_ms = median_offset;
+                best_offset_ms = top_d;
+                best_scale_second = runner_up;
             }
         }
     }
 
-    let min_consensus = ((t_starts.len() as f64) * 0.22).ceil() as usize;
-    if best_score < min_consensus.max(6) {
+    let ratio = best_score / best_scale_second.max(0.05);
+    let strong_match = best_f1 >= 0.70 && best_score >= 0.72 && ratio >= 1.03;
+    let normal_match = best_f1 >= 0.38 && best_score >= 0.42 && ratio >= 1.15;
+    if !strong_match && !normal_match {
         return None;
     }
 
     let scale_changed = (best_scale - 1.0).abs() > 0.005;
-    let offset_changed = best_offset_ms.abs() >= 350;
+    let offset_changed = best_offset_ms.abs() >= 300;
     if !scale_changed && !offset_changed {
         return None;
     }
@@ -926,5 +1069,65 @@ Hello<br>World &amp; Friends!
         assert!((scale - (25.0 / 23.976)).abs() < 0.002);
         assert!((offset_ms - 3_500).abs() <= 200, "offset was {offset_ms}");
         assert!(note.contains("Auto-synced"));
+    }
+
+    #[test]
+    fn cross_correlation_recovers_large_offset_with_split_cues_and_skips_synced() {
+        let gaps: [u64; 20] = [
+            4_200, 9_500, 3_100, 14_800, 2_700, 6_400, 11_200, 3_800, 7_600, 16_500,
+            2_900, 5_300, 12_400, 4_100, 8_700, 3_300, 15_100, 6_200, 4_900, 9_100,
+        ];
+        let mut ref_srt = String::new();
+        let mut target_srt = String::new();
+        let mut synced_srt = String::new();
+        let mut t = 60_000u64;
+        let mut tidx = 1usize;
+        for (i, &g) in gaps.iter().enumerate() {
+            t += g;
+            let dur = 2_400 + ((i as u64 * 700) % 2_600);
+            ref_srt.push_str(&format!(
+                "{}\n{} --> {}\nRef line {}\n\n",
+                i + 1,
+                format_srt_time(t),
+                format_srt_time(t + dur),
+                i + 1
+            ));
+            synced_srt.push_str(&format!(
+                "{}\n{} --> {}\nSynced line {}\n\n",
+                i + 1,
+                format_srt_time(t + 40),
+                format_srt_time(t + dur - 30),
+                i + 1
+            ));
+            // Inject -48.35s into target (so required offset = +48,350ms), and split every 3rd cue into 2!
+            let ts = t - 48_350;
+            if i % 3 == 0 {
+                let half = dur / 2;
+                target_srt.push_str(&format!(
+                    "{tidx}\n{} --> {}\nPart A\n\n",
+                    format_srt_time(ts),
+                    format_srt_time(ts + half - 60)
+                ));
+                tidx += 1;
+                target_srt.push_str(&format!(
+                    "{tidx}\n{} --> {}\nPart B\n\n",
+                    format_srt_time(ts + half + 40),
+                    format_srt_time(ts + dur)
+                ));
+                tidx += 1;
+            } else {
+                target_srt.push_str(&format!(
+                    "{tidx}\n{} --> {}\nSingle\n\n",
+                    format_srt_time(ts),
+                    format_srt_time(ts + dur)
+                ));
+                tidx += 1;
+            }
+        }
+        let (scale, offset_ms, _) =
+            auto_sync_srt_against_reference(&target_srt, &ref_srt).expect("must recover +48.35s");
+        assert!((scale - 1.0).abs() < 0.005);
+        assert!((offset_ms - 48_350).abs() <= 150, "offset was {offset_ms}");
+        assert!(auto_sync_srt_against_reference(&synced_srt, &ref_srt).is_none());
     }
 }

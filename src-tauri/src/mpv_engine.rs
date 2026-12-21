@@ -288,6 +288,8 @@ impl MpvEngine {
             ("user-data/rtx-vsr-reason", MPV_FORMAT_STRING),
             ("user-data/notify-skip-text", MPV_FORMAT_STRING),
             ("user-data/notify-skip-hint", MPV_FORMAT_STRING),
+            ("user-data/sub-autosync-status", MPV_FORMAT_STRING),
+            ("sub-delay", MPV_FORMAT_DOUBLE),
             ("glsl-shaders", MPV_FORMAT_STRING),
             ("vf", MPV_FORMAT_STRING),
             ("af", MPV_FORMAT_STRING),
