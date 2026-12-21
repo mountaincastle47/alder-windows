@@ -18,8 +18,12 @@ import { checkForUpdate } from "./services/updater";
 import { desktopApi, mpvApi } from "./services/mpv";
 import {
   getActiveProfileId,
+  getTitleSubLang,
+  getWatchedVideoIds,
   loadProfiles,
   setActiveProfileId,
+  setTitleSubLang,
+  setWatchedVideoIds,
   updateProfile,
 } from "./services/profiles";
 import {
@@ -112,6 +116,8 @@ export const App: React.FC = () => {
   const [duration, setDuration] = useState(0);
   const [paused, setPaused] = useState(false);
   const [buffering, setBuffering] = useState(false);
+  const [cacheDuration, setCacheDuration] = useState(0);
+  const [watchedTick, setWatchedTick] = useState(0);
   const [volume, setVolume] = useState(100);
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -176,6 +182,7 @@ export const App: React.FC = () => {
   const outroAutoSkippedRef = useRef(false);
   const stallTimerRef = useRef<number | undefined>(undefined);
   const bufferCountRef = useRef(0);
+  const bufferTimestampsRef = useRef<number[]>([]);
   const rawLibraryMapRef = useRef<Map<string, any>>(new Map());
 
   useEffect(() => {
@@ -436,6 +443,7 @@ export const App: React.FC = () => {
       setNotifySkipText("");
       setNotifySkipHint("");
       bufferCountRef.current = 0;
+      bufferTimestampsRef.current = [];
 
       const updated: PlaybackSession = {
         ...sess,
@@ -552,6 +560,20 @@ export const App: React.FC = () => {
           : undefined);
 
       setFailoverBanner("Finding best source…");
+      // Open player screen immediately while streams resolve in the background
+      if (activeProfile.settings.autoPlayBest) {
+        setSession({
+          item,
+          videoId: targetId,
+          title: item.name,
+          subtitle: fallbackSub,
+          streams: [],
+          currentIdx: 0,
+          attempts: 0,
+          startSecs: resumeSecs,
+          isBinge,
+        });
+      }
       const raw = await fetchStreams(addons, item.type, targetId);
       const ranked = rankStreams(
         raw,
@@ -566,12 +588,14 @@ export const App: React.FC = () => {
       );
 
       if (ranked.length === 0) {
+        setSession(null);
         setFailoverBanner(null);
         setSourcesModal({ item, videoId: targetId, label: episodeLabel, streams: [], loading: false });
         return;
       }
 
       if (!activeProfile.settings.autoPlayBest) {
+        setSession(null);
         setFailoverBanner(null);
         setSourcesModal({ item, videoId: targetId, label: episodeLabel, streams: ranked, loading: false });
         return;
@@ -869,17 +893,37 @@ export const App: React.FC = () => {
           void handleEndOfFile();
         } else if (name === "pause") {
           setPaused(Boolean(value));
+        } else if (name === "demuxer-cache-duration" && typeof value === "number") {
+          setCacheDuration(value);
         } else if (name === "paused-for-cache") {
           const isBuf = Boolean(value);
           setBuffering(isBuf);
-          if (isBuf && sessionRef.current) {
-            bufferCountRef.current += 1;
-            if (bufferCountRef.current >= 3) {
-              const offer = findLowerQualityFallback(
-                sessionRef.current.streams,
-                sessionRef.current.currentIdx
-              );
-              if (offer !== null) setLowerQualityOffer(offer);
+          if (isBuf && sessionRef.current && timePosRef.current > 2) {
+            const nowMs = Date.now();
+            bufferTimestampsRef.current = bufferTimestampsRef.current
+              .filter((t) => nowMs - t <= 45_000)
+              .concat(nowMs);
+            bufferCountRef.current = bufferTimestampsRef.current.length;
+            if (bufferTimestampsRef.current.length >= 3) {
+              const cur = sessionRef.current;
+              const nextIdx =
+                cur.currentIdx + 1 < cur.streams.length
+                  ? cur.currentIdx + 1
+                  : findLowerQualityFallback(cur.streams, cur.currentIdx);
+              if (nextIdx !== null && nextIdx !== cur.currentIdx) {
+                const autoSwitch = activeProfile?.settings.autoSwitchOnBuffer !== false;
+                if (autoSwitch && cur.attempts < FAILOVER_MAX_TRIES + 2) {
+                  bufferTimestampsRef.current = [];
+                  startStreamAt(
+                    { ...cur, attempts: cur.attempts + 1 },
+                    nextIdx,
+                    Math.floor(timePosRef.current),
+                    "Heavy buffering — switched to next stream…"
+                  );
+                } else {
+                  setLowerQualityOffer(nextIdx);
+                }
+              }
             }
           }
         } else if (name === "volume" && typeof value === "number") {
@@ -1088,6 +1132,44 @@ export const App: React.FC = () => {
                 addons={addons}
                 settings={activeProfile.settings}
                 inLibrary={libraryItems.some((l) => l.id === selectedItem.id)}
+                watchedVideoIds={
+                  watchedTick >= 0
+                    ? getWatchedVideoIds(activeProfile.id, selectedItem.id)
+                    : undefined
+                }
+                onMarkWatched={async (item, videoIds, watched) => {
+                  setWatchedVideoIds(activeProfile.id, item.id, videoIds, watched);
+                  setWatchedTick((t) => t + 1);
+                  if (activeProfile.authKey) {
+                    const lastId = videoIds[videoIds.length - 1];
+                    const putObj = buildStremioLibraryPutItem(
+                      rawLibraryMapRef.current.get(item.id),
+                      {
+                        id: item.id,
+                        type: item.type,
+                        name: item.name,
+                        poster: item.poster,
+                        background: item.background,
+                        videoId: lastId,
+                        finished: watched,
+                        timeOffsetSec: watched ? 100 : 0,
+                        durationSec: 100,
+                      }
+                    );
+                    rawLibraryMapRef.current.set(item.id, putObj);
+                    saveLibraryItem(activeProfile.authKey, putObj).catch(() => {});
+                  }
+                  if (watched && item.type === "movie") {
+                    setContinueWatching((prev) => prev.filter((c) => c.id !== item.id));
+                  }
+                  showToast(
+                    watched
+                      ? videoIds.length > 1
+                        ? `Marked ${videoIds.length} episodes as watched`
+                        : "Marked as watched"
+                      : "Marked as unwatched"
+                  );
+                }}
                 onToggleLibrary={async (item) => {
                   const exists = libraryItems.some((l) => l.id === item.id);
                   const nextLib = exists
@@ -1274,6 +1356,9 @@ export const App: React.FC = () => {
           tracks={tracks}
           addonSubtitles={addonSubtitles}
           addonSubsLoading={addonSubsLoading}
+          cacheDuration={cacheDuration}
+          rememberedSubLang={getTitleSubLang(activeProfile.id, session.item.id)}
+          onRememberSubLang={(code) => setTitleSubLang(activeProfile.id, session.item.id, code)}
           markers={markers}
           rtxVsrActive={rtxVsrActive}
           rtxVsrPersisted={rtxVsrPersisted}

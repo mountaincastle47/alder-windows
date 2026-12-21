@@ -572,6 +572,12 @@ export function scoreSubtitleCandidate(
       }
     }
 
+    const streamIsHd = /\b(2160p|1080p|720p|bluray|blu-ray|remux|web-dl|webdl|webrip)\b/i.test(streamText);
+    const subIsLowSrc = /\b(dvdscr|dvd-scr|cam|camrip|hdcam|ts|telesync|r5|xvid|divx|tc|screener)\b/i.test(subText);
+    if (streamIsHd && subIsLowSrc) {
+      score -= 250;
+    }
+
     let overlap = 0;
     for (const tok of subTokens) {
       if (tok.length >= 3 && streamTokens.has(tok)) {
@@ -622,6 +628,34 @@ export function rankSubtitleCandidates(
     .map((sub, idx) => ({ sub, idx, score: scoreSubtitleCandidate(sub, ctx) }))
     .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
     .map((x) => x.sub);
+}
+
+/**
+ * Pick the best reference subtitle across ALL languages for cross-correlation auto-sync:
+ * prefers an exact OpenSubtitles hash match (`m === "h"`), otherwise the highest
+ * release-scored candidate with score >= 120.
+ */
+export function pickBestReferenceSubtitle(
+  allSubs: AddonSubtitle[],
+  targetUrl: string,
+  ctx: { releaseText?: string; videoId?: string; videoFps?: number }
+): AddonSubtitle | undefined {
+  const hashRef = allSubs.find(
+    (s) => s.url !== targetUrl && s.matchType?.toLowerCase() === "h"
+  );
+  if (hashRef) return hashRef;
+
+  let best: AddonSubtitle | undefined;
+  let bestScore = 119;
+  for (const s of allSubs) {
+    if (s.url === targetUrl) continue;
+    const sc = scoreSubtitleCandidate(s, ctx);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = s;
+    }
+  }
+  return best;
 }
 
 export function sortAddonSubtitles(

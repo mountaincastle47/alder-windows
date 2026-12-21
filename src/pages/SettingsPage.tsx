@@ -156,6 +156,20 @@ export const SettingsPage: React.FC<Props> = ({
 
           <div className="setting-row">
             <div>
+              <div style={{ fontWeight: 600 }}>Auto-Switch Stream on Heavy Buffering</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Automatically switch to the next stream after 3 rebuffers within 45 seconds
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.autoSwitchOnBuffer !== false}
+              onChange={(e) => onUpdateSettings({ autoSwitchOnBuffer: e.target.checked })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
               <div style={{ fontWeight: 600 }}>Disable P2P / Torrent Streaming</div>
               <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
                 Only show and play direct HTTP / Debrid streams (never connects to torrent peers)

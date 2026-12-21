@@ -568,17 +568,20 @@ fn inspect_and_maybe_rescale_srt_vtt(
 }
 
 fn collect_cue_starts_ms(text: &str) -> Vec<i64> {
-    let mut starts = Vec::new();
+    let mut points = Vec::new();
     for line in text.lines() {
         if let Some((left, right)) = line.split_once("-->") {
             let right_ts = right.trim_start().split_whitespace().next().unwrap_or("");
-            if let (Some(s), Some(_)) = (parse_srt_timestamp_ms(left), parse_srt_timestamp_ms(right_ts)) {
-                starts.push(s as i64);
+            if let (Some(s), Some(e)) = (parse_srt_timestamp_ms(left), parse_srt_timestamp_ms(right_ts)) {
+                points.push(s as i64);
+                if e > s + 400 {
+                    points.push(((s + e) / 2) as i64);
+                }
             }
         }
     }
-    starts.sort_unstable();
-    starts
+    points.sort_unstable();
+    points
 }
 
 /// Cross-correlate cue start times of `target_text` against a hash-matched `ref_text`
@@ -598,7 +601,7 @@ pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Opt
         (24.0 / 25.0, "24→25fps"),
     ];
 
-    const MAX_SHIFT_MS: i64 = 45_000;
+    const MAX_SHIFT_MS: i64 = 60_000;
     const BIN_MS: i64 = 200;
     const NUM_BINS: usize = ((MAX_SHIFT_MS * 2) / BIN_MS) as usize + 1;
 

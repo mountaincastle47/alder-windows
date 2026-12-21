@@ -16,7 +16,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { desktopApi, mpvApi } from "../services/mpv";
-import { groupSubtitlesByLanguage, rankSubtitleCandidates } from "../services/stremio";
+import { groupSubtitlesByLanguage, pickBestReferenceSubtitle, rankSubtitleCandidates } from "../services/stremio";
 import { findActiveSkippableMarker } from "../services/timelineMarkers";
 import type {
   AddonSubtitle,
@@ -42,6 +42,9 @@ interface Props {
   tracks: MpvTrack[];
   addonSubtitles?: AddonSubtitle[];
   addonSubsLoading?: boolean;
+  cacheDuration?: number;
+  rememberedSubLang?: string | null;
+  onRememberSubLang?: (langCode: string | null) => void;
   markers: TimelineMarker[];
   rtxVsrActive: boolean;
   rtxVsrPersisted?: boolean;
@@ -84,6 +87,9 @@ export const PlayerOverlay: React.FC<Props> = ({
   tracks,
   addonSubtitles = [],
   addonSubsLoading = false,
+  cacheDuration = 0,
+  rememberedSubLang = null,
+  onRememberSubLang,
   markers,
   rtxVsrActive,
   rtxVsrPersisted = false,
@@ -114,6 +120,8 @@ export const PlayerOverlay: React.FC<Props> = ({
   const [showSubFiles, setShowSubFiles] = useState(false);
   const [triedSubUrls, setTriedSubUrls] = useState<string[]>([]);
   const [addonSubError, setAddonSubError] = useState("");
+  const [preloadEnabled, setPreloadEnabled] = useState(false);
+  const autoAppliedSubRef = useRef(false);
   const subPos = settings.subPos ?? 92;
   const subScale = settings.subScale ?? 1.0;
   const subColor = settings.subColor ?? "#FFFFFF";
@@ -165,10 +173,13 @@ export const PlayerOverlay: React.FC<Props> = ({
         videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
       });
 
-      const refSub = addonSubtitles.find((s) => s.matchType?.toLowerCase() === "h");
       const failedUrls: string[] = [];
       for (const candidate of pool.slice(0, 6)) {
         try {
+          const refSub = pickBestReferenceSubtitle(addonSubtitles, candidate.url, {
+            releaseText: streamReleaseText,
+            videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
+          });
           const verified = await desktopApi.fetchAndVerifySubtitle(
             candidate.url,
             duration > 0 ? duration : undefined,
@@ -184,6 +195,7 @@ export const PlayerOverlay: React.FC<Props> = ({
             group.code,
           ]);
           setActiveAddonSubUrl(candidate.url);
+          onRememberSubLang?.(group.code);
           setTriedSubUrls([...skipUrls, ...failedUrls, candidate.url]);
           const syncTag = verified.resync_note ? ` · ${verified.resync_note}` : "";
           setSubPickerStatus(
@@ -211,7 +223,22 @@ export const PlayerOverlay: React.FC<Props> = ({
     setSubPickerStatus("");
     setTriedSubUrls([]);
     setShowSubFiles(false);
+    setPreloadEnabled(false);
+    autoAppliedSubRef.current = false;
   }, [currentStreamIdx, title]);
+
+  // Auto-apply remembered subtitle language for this movie/series
+  useEffect(() => {
+    if (autoAppliedSubRef.current || !rememberedSubLang || subPickerBusy) return;
+    if (addonSubtitles.length === 0) return;
+    const grp = langGroups.find(
+      (g) => g.code.toLowerCase() === rememberedSubLang.toLowerCase()
+    );
+    if (grp) {
+      autoAppliedSubRef.current = true;
+      void pickBestForLanguage(grp, []);
+    }
+  }, [rememberedSubLang, addonSubtitles.length, langGroups, subPickerBusy]);
 
   useEffect(() => {
     return () => {
@@ -219,9 +246,21 @@ export const PlayerOverlay: React.FC<Props> = ({
     };
   }, []);
 
+  // Exact minute-boundary live system clock
   useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 15_000);
-    return () => window.clearInterval(id);
+    let timer: number | undefined;
+    const scheduleNext = () => {
+      const msToNextMin = 60_000 - (Date.now() % 60_000) + 50;
+      timer = window.setTimeout(() => {
+        setNow(new Date());
+        scheduleNext();
+      }, msToNextMin);
+    };
+    setNow(new Date());
+    scheduleNext();
+    return () => {
+      if (timer) window.clearTimeout(timer);
+    };
   }, []);
 
   const bumpHud = () => {
@@ -459,7 +498,7 @@ export const PlayerOverlay: React.FC<Props> = ({
               style={{ padding: "5px 12px", fontSize: 12 }}
               onClick={() => onSwitchStream(lowerQualityOffer)}
             >
-              Switch to {streams[lowerQualityOffer]?.quality || "faster source"}
+              Switch Stream ({streams[lowerQualityOffer]?.quality || "Next"})
             </button>
           )}
         </div>
@@ -927,24 +966,43 @@ export const PlayerOverlay: React.FC<Props> = ({
         </div>
       )}
 
-      {drawer === "sources" && (
-        <div className="player-drawer" style={{ width: 440 }} onClick={(e) => e.stopPropagation()}>
-          <h4 style={{ margin: "0 0 10px" }}>Switch Source</h4>
-          {streams.map((s, idx) => (
-            <button
-              key={idx}
-              className={`tab-btn ${idx === currentStreamIdx ? "active" : ""}`}
-              style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
-              onClick={() => {
-                setDrawer("none");
-                onSwitchStream(idx);
-              }}
-            >
-              <strong>{s.quality}</strong> · {s.sizeLabel} · {s.release.slice(0, 42)}
-            </button>
-          ))}
-        </div>
-      )}
+          {drawer === "sources" && (
+            <div className="player-drawer" style={{ width: 440 }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                <h4 style={{ margin: 0 }}>Switch Source</h4>
+                <button
+                  className="btn-secondary"
+                  style={{ padding: "4px 10px", fontSize: 11.5 }}
+                  onClick={async () => {
+                    setPreloadEnabled(true);
+                    await mpvApi.setProperty("cache-secs", "14400");
+                    await mpvApi.setProperty("demuxer-readahead-secs", "14400");
+                    await mpvApi.setProperty("demuxer-max-bytes", "8GiB");
+                  }}
+                >
+                  {preloadEnabled ? "Preloading Full Video…" : "Preload Full Video"}
+                </button>
+              </div>
+              {cacheDuration > 0 && (
+                <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 8 }}>
+                  Buffered ahead: {fmtTime(cacheDuration)}
+                </div>
+              )}
+              {streams.map((s, idx) => (
+                <button
+                  key={idx}
+                  className={`tab-btn ${idx === currentStreamIdx ? "active" : ""}`}
+                  style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
+                  onClick={() => {
+                    setDrawer("none");
+                    onSwitchStream(idx);
+                  }}
+                >
+                  <strong>{s.quality}</strong> · {s.sizeLabel} · {s.release.slice(0, 42)}
+                </button>
+              ))}
+            </div>
+          )}
 
       {/* Bottom Controls */}
       <div className="player-bottom">
@@ -1064,6 +1122,16 @@ export const PlayerOverlay: React.FC<Props> = ({
             >
               {speed}x
             </button>
+            {streams.length > 1 && (
+              <button
+                className="btn-secondary"
+                style={{ padding: "6px 12px", fontSize: 12.5 }}
+                title="Switch to next stream immediately"
+                onClick={() => onSwitchStream((currentStreamIdx + 1) % streams.length)}
+              >
+                Switch Stream
+              </button>
+            )}
             {streams.length > 0 && (
               <button
                 className="btn-secondary"

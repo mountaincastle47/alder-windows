@@ -10,6 +10,7 @@ export interface ProfileSettings {
   streamPreference: StreamPreference;
   streamSortOrder?: StreamSortOrder;
   autoPlayBest: boolean;
+  autoSwitchOnBuffer?: boolean;
   disableP2P: boolean;
   rtxVsrEnabled: boolean;
   anime4kPreset: Anime4KPreset;

@@ -275,6 +275,7 @@ impl MpvEngine {
             ("eof-reached", MPV_FORMAT_FLAG),
             ("paused-for-cache", MPV_FORMAT_FLAG),
             ("cache-buffering-state", MPV_FORMAT_INT64),
+            ("demuxer-cache-duration", MPV_FORMAT_DOUBLE),
             ("volume", MPV_FORMAT_DOUBLE),
             ("mute", MPV_FORMAT_FLAG),
             ("speed", MPV_FORMAT_DOUBLE),

@@ -17,7 +17,9 @@ interface Props {
   addons: StremioAddon[];
   settings: ProfileSettings;
   inLibrary: boolean;
+  watchedVideoIds?: Set<string>;
   onToggleLibrary: (item: MetaDetail | MetaPreview) => void;
+  onMarkWatched?: (item: MetaDetail | MetaPreview, videoIds: string[], watched: boolean) => void;
   onPlay: (item: MetaPreview, videoId?: string, episodeLabel?: string) => void;
   onShowSources: (item: MetaPreview, videoId?: string, episodeLabel?: string) => void;
   onBack: () => void;
@@ -28,7 +30,9 @@ export const DetailsPage: React.FC<Props> = ({
   addons,
   settings,
   inLibrary,
+  watchedVideoIds,
   onToggleLibrary,
+  onMarkWatched,
   onPlay,
   onShowSources,
   onBack,
@@ -245,6 +249,18 @@ export const DetailsPage: React.FC<Props> = ({
               {inLibrary ? <Check size={16} /> : <Bookmark size={16} />}
               {inLibrary ? "In My Alder" : "Add to Library"}
             </button>
+            {onMarkWatched && detail.type === "movie" && (() => {
+              const movieWatched = Boolean(watchedVideoIds?.has(detail.id));
+              return (
+                <button
+                  className="btn-secondary"
+                  onClick={() => onMarkWatched(detail, [detail.id], !movieWatched)}
+                >
+                  <Check size={16} />
+                  {movieWatched ? "Watched" : "Mark as Watched"}
+                </button>
+              );
+            })()}
           </div>
         </div>
       </section>
@@ -312,6 +328,20 @@ export const DetailsPage: React.FC<Props> = ({
                     );
                   })}
                 </div>
+                {onMarkWatched && seasonEpisodes.length > 0 && (() => {
+                  const seasonIds = seasonEpisodes.map((e) => e.id);
+                  const allWatched = seasonIds.every((id) => watchedVideoIds?.has(id));
+                  return (
+                    <button
+                      className="btn-secondary"
+                      style={{ padding: "5px 12px", fontSize: 12 }}
+                      onClick={() => onMarkWatched(detail, seasonIds, !allWatched)}
+                    >
+                      <Check size={13} />
+                      {allWatched ? "Unmark Season" : `Mark Season ${selectedSeason} Watched`}
+                    </button>
+                  );
+                })()}
               </div>
 
               <div style={{ position: "relative", minWidth: 250 }}>
@@ -362,10 +392,11 @@ export const DetailsPage: React.FC<Props> = ({
                   ep.id === resumeVideoId ||
                   (resumeSeason === epSeason && resumeEpisode === epNum);
                 const isWatched =
-                  resumeSeason !== undefined &&
-                  resumeEpisode !== undefined &&
-                  (epSeason < resumeSeason ||
-                    (epSeason === resumeSeason && epNum < resumeEpisode));
+                  Boolean(watchedVideoIds?.has(ep.id)) ||
+                  (resumeSeason !== undefined &&
+                    resumeEpisode !== undefined &&
+                    (epSeason < resumeSeason ||
+                      (epSeason === resumeSeason && epNum < resumeEpisode)));
 
                 return (
                   <div
@@ -438,10 +469,22 @@ export const DetailsPage: React.FC<Props> = ({
                             Watching · {fmtShortTime(progress.timeOffset)}
                           </span>
                         )}
-                        {!isCurrent && isWatched && (
-                          <span className="badge-chip" style={{ opacity: 0.7 }}>
-                            <Check size={11} /> Watched
-                          </span>
+                        {onMarkWatched && (
+                          <button
+                            className="btn-secondary"
+                            style={{
+                              padding: "4px 9px",
+                              fontSize: 11.5,
+                              opacity: isWatched ? 1 : 0.85,
+                            }}
+                            title={isWatched ? "Mark as unwatched" : "Mark as watched"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onMarkWatched(detail, [ep.id], !isWatched);
+                            }}
+                          >
+                            <Check size={11} /> {isWatched ? "Watched" : "Mark"}
+                          </button>
                         )}
                         <button
                           className="btn-secondary"

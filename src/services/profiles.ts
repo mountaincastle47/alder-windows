@@ -19,6 +19,7 @@ export function defaultSettings(): ProfileSettings {
     streamPreference: "best_picture",
     streamSortOrder: "quality_size",
     autoPlayBest: true,
+    autoSwitchOnBuffer: true,
     disableP2P: false,
     rtxVsrEnabled: false,
     anime4kPreset: "off",
@@ -137,6 +138,51 @@ export function deleteProfile(id: string): void {
   if (getActiveProfileId() === id) {
     setActiveProfileId(list[0]?.id ?? null);
   }
+}
+
+const TITLE_SUB_LANG_PREFIX = "alder_title_sub_lang_";
+const WATCHED_PREFIX = "alder_watched_";
+
+export function getTitleSubLang(profileId: string, metaId: string): string | null {
+  try {
+    return localStorage.getItem(`${TITLE_SUB_LANG_PREFIX}${profileId}_${metaId}`);
+  } catch {
+    return null;
+  }
+}
+
+export function setTitleSubLang(profileId: string, metaId: string, langCode: string | null): void {
+  try {
+    const key = `${TITLE_SUB_LANG_PREFIX}${profileId}_${metaId}`;
+    if (langCode) localStorage.setItem(key, langCode);
+    else localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+export function getWatchedVideoIds(profileId: string, metaId: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(`${WATCHED_PREFIX}${profileId}_${metaId}`);
+    if (!raw) return new Set();
+    return new Set(JSON.parse(raw) as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+export function setWatchedVideoIds(profileId: string, metaId: string, ids: string[], watched: boolean): Set<string> {
+  const cur = getWatchedVideoIds(profileId, metaId);
+  for (const id of ids) {
+    if (watched) cur.add(id);
+    else cur.delete(id);
+  }
+  try {
+    localStorage.setItem(`${WATCHED_PREFIX}${profileId}_${metaId}`, JSON.stringify(Array.from(cur)));
+  } catch {
+    // ignore
+  }
+  return cur;
 }
 
 export function getRecentSearches(profileId: string): string[] {
