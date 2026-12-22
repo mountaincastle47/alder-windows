@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
 import {
   formatLangPrefsLabel,
   parseLangPrefs,
@@ -59,6 +59,15 @@ export const LanguageDropdown: React.FC<Props> = ({ value, onChange }) => {
     }
   };
 
+  const moveCode = (code: string, delta: -1 | 1) => {
+    const idx = selectedCodes.indexOf(code);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= selectedCodes.length) return;
+    const next = [...selectedCodes];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    onChange(serializeLangPrefs(next));
+  };
+
   return (
     <div ref={containerRef} style={{ position: "relative", minWidth: 250 }}>
       <button
@@ -110,40 +119,101 @@ export const LanguageDropdown: React.FC<Props> = ({ value, onChange }) => {
           </div>
           <div style={{ maxHeight: 280, overflowY: "auto" }}>
             {filtered.map((lang) => {
-              const selected = selectedCodes.includes(lang.code);
+              const selIdx = selectedCodes.indexOf(lang.code);
+              const selected = selIdx !== -1;
               return (
-                <button
+                <div
                   key={lang.code}
-                  type="button"
                   onClick={() => toggleCode(lang.code)}
                   style={{
                     width: "100%",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    padding: "10px 14px",
-                    border: "none",
+                    padding: "8px 10px 8px 14px",
                     background: selected ? "rgba(88, 63, 148, 0.55)" : "transparent",
                     color: "#fff",
                     fontSize: 13.5,
                     fontWeight: selected ? 600 : 400,
                     cursor: "pointer",
                     textAlign: "left",
+                    gap: 8,
                   }}
                 >
-                  <span>{lang.name}</span>
+                  <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    {selected && (
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: "rgba(255,255,255,0.75)",
+                          minWidth: 18,
+                        }}
+                      >
+                        #{selIdx + 1}
+                      </span>
+                    )}
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {lang.name}
+                    </span>
+                  </span>
                   {selected && (
-                    <span
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: "50%",
-                        background: "#22c55e",
-                        flexShrink: 0,
-                      }}
-                    />
+                    <span style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        aria-label={`Move ${lang.name} up`}
+                        disabled={selIdx === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveCode(lang.code, -1);
+                        }}
+                        style={{
+                          background: "rgba(255,255,255,0.12)",
+                          border: "none",
+                          borderRadius: 6,
+                          color: "#fff",
+                          padding: 3,
+                          cursor: selIdx === 0 ? "default" : "pointer",
+                          opacity: selIdx === 0 ? 0.3 : 1,
+                          display: "inline-flex",
+                        }}
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Move ${lang.name} down`}
+                        disabled={selIdx === selectedCodes.length - 1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveCode(lang.code, 1);
+                        }}
+                        style={{
+                          background: "rgba(255,255,255,0.12)",
+                          border: "none",
+                          borderRadius: 6,
+                          color: "#fff",
+                          padding: 3,
+                          cursor: selIdx === selectedCodes.length - 1 ? "default" : "pointer",
+                          opacity: selIdx === selectedCodes.length - 1 ? 0.3 : 1,
+                          display: "inline-flex",
+                        }}
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: "50%",
+                          background: "#22c55e",
+                          flexShrink: 0,
+                          marginLeft: 2,
+                        }}
+                      />
+                    </span>
                   )}
-                </button>
+                </div>
               );
             })}
           </div>

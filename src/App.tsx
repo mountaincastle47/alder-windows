@@ -12,7 +12,7 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { SearchPage, type SearchState } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { isTauri } from "./services/http";
-import { inferOriginalLanguage } from "./services/languages";
+import { findWorldLang, inferOriginalLanguage } from "./services/languages";
 import { fetchAnimeAiringSeason, fetchAnimeScheduleToday } from "./services/metadata";
 import { checkForUpdate } from "./services/updater";
 import { desktopApi, mpvApi } from "./services/mpv";
@@ -508,7 +508,17 @@ export const App: React.FC = () => {
             setAddonSubsLoading(false);
           }
         });
-      if (activeProfile) applySettingsToMpv(activeProfile.settings, Boolean(updated.isBinge));
+      if (activeProfile) {
+        applySettingsToMpv(activeProfile.settings, Boolean(updated.isBinge));
+        const remSub = getTitleSubLang(activeProfile.id, updated.item.id);
+        if (remSub === "off") {
+          mpvApi.setProperty("sid", "no");
+        } else if (remSub) {
+          const found = findWorldLang(remSub);
+          const slangPrefix = found ? `${found.iso3},${found.code}` : remSub;
+          mpvApi.setProperty("slang", `${slangPrefix},${activeProfile.settings.subLangs}`);
+        }
+      }
       const parsedMeta = parseVideoId(updated.videoId);
       fetchMeta(addons, updated.item.type, updated.item.id)
         .then((meta) => {

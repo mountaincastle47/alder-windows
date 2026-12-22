@@ -18,6 +18,7 @@ import {
   isNextEpisodePendingRaw,
   normalizeLibraryTimeSec,
   parseVideoId,
+  pickAutoSubtitleGroup,
   rankSubtitleCandidates,
   sortAddonSubtitles,
 } from "./stremio";
@@ -635,5 +636,56 @@ describe("Stremio Addon Protocol & Subtitles", () => {
     expect(filterLanguageGroupsToPreferred(groups, "jpn,ja").map((g) => g.code)).toEqual(
       groups.map((g) => g.code)
     );
+  });
+
+  it("picks auto subtitle group by priority order, embedded rank, and remembered override", () => {
+    const groups = groupSubtitlesByLanguage(
+      [
+        { id: "1", url: "https://s/en", lang: "eng", addonName: "OS" },
+        { id: "2", url: "https://s/ko", lang: "kor", addonName: "OS" },
+        { id: "3", url: "https://s/fr", lang: "fra", addonName: "OS" },
+      ],
+      "kor,ko,eng,en,fre,fr"
+    );
+
+    expect(
+      pickAutoSubtitleGroup({
+        langGroups: groups,
+        preferredLangs: "kor,ko,eng,en,fre,fr",
+      })?.code
+    ).toBe("ko");
+
+    expect(
+      pickAutoSubtitleGroup({
+        langGroups: groups,
+        preferredLangs: "kor,ko,eng,en,fre,fr",
+        activeEmbeddedLang: "eng",
+      })?.code
+    ).toBe("ko");
+
+    expect(
+      pickAutoSubtitleGroup({
+        langGroups: groups,
+        preferredLangs: "kor,ko,eng,en,fre,fr",
+        activeEmbeddedLang: "kor",
+      })
+    ).toBeNull();
+
+    expect(
+      pickAutoSubtitleGroup({
+        langGroups: groups,
+        preferredLangs: "kor,ko,eng,en,fre,fr",
+        rememberedSubLang: "fr",
+        activeEmbeddedLang: "kor",
+      })?.code
+    ).toBe("fr");
+
+    expect(
+      pickAutoSubtitleGroup({
+        langGroups: groups,
+        preferredLangs: "kor,ko,eng,en,fre,fr",
+        rememberedSubLang: "off",
+      })
+    ).toBeNull();
   });
 });

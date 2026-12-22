@@ -524,6 +524,47 @@ export function filterLanguageGroupsToPreferred(
   return filtered.length > 0 ? filtered : groups;
 }
 
+/**
+ * Pick which addon subtitle language group should auto-load based on per-title memory
+ * and Settings priority order. Returns null when subtitles were explicitly turned off,
+ * or when the currently active embedded track already has equal or higher priority.
+ */
+export function pickAutoSubtitleGroup(opts: {
+  langGroups: LanguageSubtitleGroup[];
+  preferredLangs?: string;
+  rememberedSubLang?: string | null;
+  activeEmbeddedLang?: string | null;
+}): LanguageSubtitleGroup | null {
+  const rem = opts.rememberedSubLang?.trim().toLowerCase() || "";
+  if (rem === "off") return null;
+
+  const priority: string[] = [];
+  if (rem) {
+    const remCode = normalizeSubtitleLang(rem).code;
+    if (remCode && remCode !== "und") priority.push(remCode);
+  }
+  for (const code of parseLangPrefs(opts.preferredLangs || "eng,en")) {
+    if (code && code !== "und" && !priority.includes(code)) {
+      priority.push(code);
+    }
+  }
+  if (priority.length === 0) return null;
+
+  const embCode = opts.activeEmbeddedLang
+    ? normalizeSubtitleLang(opts.activeEmbeddedLang).code
+    : "";
+  const embRank = embCode && embCode !== "und" ? priority.indexOf(embCode) : -1;
+  const effectiveEmbRank = embRank >= 0 ? embRank : Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < priority.length; i++) {
+    const match = opts.langGroups.find((g) => g.code === priority[i]);
+    if (match) {
+      return i < effectiveEmbRank ? match : null;
+    }
+  }
+  return null;
+}
+
 const KNOWN_RELEASE_GROUPS = [
   "ntb", "flux", "syncopy", "tepes", "avs", "sparks", "evo", "cmrg",
   "yts", "yify", "monkee", "monke", "tbs", "kogi", "kraken", "fgt",

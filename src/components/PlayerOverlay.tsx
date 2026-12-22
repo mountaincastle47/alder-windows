@@ -21,6 +21,7 @@ import {
   filterLanguageGroupsToPreferred,
   groupSubtitlesByLanguage,
   normalizeSubtitleLang,
+  pickAutoSubtitleGroup,
   pickBestReferenceSubtitle,
   rankSubtitleCandidates,
 } from "../services/stremio";
@@ -173,7 +174,8 @@ export const PlayerOverlay: React.FC<Props> = ({
 
   const pickBestForLanguage = async (
     group: ReturnType<typeof groupSubtitlesByLanguage>[number],
-    skipUrls: string[] = []
+    skipUrls: string[] = [],
+    persistRemember = true
   ) => {
     setAddonSubError("");
     setSubPickerBusy(true);
@@ -221,7 +223,7 @@ export const PlayerOverlay: React.FC<Props> = ({
             group.code,
           ]);
           setActiveAddonSubUrl(candidate.url);
-          onRememberSubLang?.(group.code);
+          if (persistRemember) onRememberSubLang?.(group.code);
           setTriedSubUrls([...skipUrls, ...failedUrls, candidate.url]);
           const syncTag = verified.resync_note ? ` · ${verified.resync_note}` : "";
           setSubPickerStatus(
@@ -253,18 +255,27 @@ export const PlayerOverlay: React.FC<Props> = ({
     autoAppliedSubRef.current = false;
   }, [currentStreamIdx, title]);
 
-  // Auto-apply remembered subtitle language for this movie/series
+  // Auto-apply remembered per-title subtitle language or Settings priority order
   useEffect(() => {
-    if (autoAppliedSubRef.current || !rememberedSubLang || subPickerBusy) return;
-    if (addonSubtitles.length === 0) return;
-    const grp = langGroups.find(
-      (g) => g.code.toLowerCase() === rememberedSubLang.toLowerCase()
-    );
-    if (grp) {
+    if (autoAppliedSubRef.current || subPickerBusy) return;
+    if (rememberedSubLang === "off") {
       autoAppliedSubRef.current = true;
-      void pickBestForLanguage(grp, []);
+      mpvApi.setProperty("sid", "no");
+      return;
     }
-  }, [rememberedSubLang, addonSubtitles.length, langGroups, subPickerBusy]);
+    if (addonSubtitles.length === 0) return;
+    const selEmb = tracks.find((t) => t.type === "sub" && t.selected && !t.external);
+    const grp = pickAutoSubtitleGroup({
+      langGroups,
+      preferredLangs: settings.subLangs,
+      rememberedSubLang,
+      activeEmbeddedLang: selEmb?.lang ?? null,
+    });
+    autoAppliedSubRef.current = true;
+    if (grp) {
+      void pickBestForLanguage(grp, [], false);
+    }
+  }, [rememberedSubLang, addonSubtitles.length, langGroups, settings.subLangs, tracks, subPickerBusy]);
 
   useEffect(() => {
     return () => {
@@ -659,6 +670,7 @@ export const PlayerOverlay: React.FC<Props> = ({
             style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
             onClick={() => {
               setActiveAddonSubUrl(null);
+              onRememberSubLang?.("off");
               mpvApi.setProperty("sid", "no");
             }}
           >
@@ -671,6 +683,7 @@ export const PlayerOverlay: React.FC<Props> = ({
               style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
               onClick={() => {
                 setActiveAddonSubUrl(null);
+                onRememberSubLang?.(t.lang ? normalizeSubtitleLang(t.lang).code : null);
                 mpvApi.setProperty("sid", String(t.id));
               }}
             >
@@ -806,6 +819,7 @@ export const PlayerOverlay: React.FC<Props> = ({
                                 sub.lang,
                               ]);
                               setActiveAddonSubUrl(sub.url);
+                              onRememberSubLang?.(activeSubLangCode);
                               setSubPickerStatus(
                                 `${sub.addonName} · ${verified.cue_count} cues${verified.resync_note ? ` · ${verified.resync_note}` : ""}`
                               );
