@@ -15,8 +15,15 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { parseLangPrefs } from "../services/languages";
 import { desktopApi, mpvApi } from "../services/mpv";
-import { groupSubtitlesByLanguage, pickBestReferenceSubtitle, rankSubtitleCandidates } from "../services/stremio";
+import {
+  filterLanguageGroupsToPreferred,
+  groupSubtitlesByLanguage,
+  normalizeSubtitleLang,
+  pickBestReferenceSubtitle,
+  rankSubtitleCandidates,
+} from "../services/stremio";
 import { findActiveSkippableMarker } from "../services/timelineMarkers";
 import type {
   AddonSubtitle,
@@ -146,13 +153,18 @@ export const PlayerOverlay: React.FC<Props> = ({
     [addonSubtitles, settings.subLangs]
   );
 
+  const preferredLangGroups = useMemo(
+    () => filterLanguageGroupsToPreferred(langGroups, settings.subLangs, activeSubLangCode),
+    [langGroups, settings.subLangs, activeSubLangCode]
+  );
+
   const filteredLangGroups = useMemo(() => {
     const q = subLangQuery.trim().toLowerCase();
-    if (!q) return langGroups;
+    if (!q) return preferredLangGroups;
     return langGroups.filter(
       (g) => g.name.toLowerCase().includes(q) || g.code.toLowerCase().includes(q)
     );
-  }, [langGroups, subLangQuery]);
+  }, [langGroups, preferredLangGroups, subLangQuery]);
 
   const activeStream = streams[currentStreamIdx];
   const streamReleaseText = activeStream
@@ -433,6 +445,17 @@ export const PlayerOverlay: React.FC<Props> = ({
 
   const audioTracks = tracks.filter((t) => t.type === "audio");
   const subTracks = tracks.filter((t) => t.type === "sub");
+  const visibleSubTracks = useMemo(() => {
+    const prefSet = new Set(parseLangPrefs(settings.subLangs));
+    const matched = subTracks.filter(
+      (t) =>
+        t.selected ||
+        t.external ||
+        !t.lang ||
+        prefSet.has(normalizeSubtitleLang(t.lang).code)
+    );
+    return matched.length > 0 ? matched : subTracks;
+  }, [subTracks, settings.subLangs]);
   const pct = duration > 0 ? Math.min(100, Math.max(0, (timePos / duration) * 100)) : 0;
 
   return (
@@ -641,7 +664,7 @@ export const PlayerOverlay: React.FC<Props> = ({
           >
             Off
           </button>
-          {subTracks.map((t) => (
+          {visibleSubTracks.map((t) => (
             <button
               key={t.id}
               className={`tab-btn ${t.selected ? "active" : ""}`}
@@ -658,9 +681,11 @@ export const PlayerOverlay: React.FC<Props> = ({
 
           <div style={{ fontSize: 12, color: "var(--text-dim)", margin: "12px 0 6px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span>SUBTITLE LANGUAGE (AUTO-MATCH)</span>
-            {langGroups.length > 0 && (
+            {filteredLangGroups.length > 0 && (
               <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                {langGroups.length} languages · {addonSubtitles.length} files
+                {filteredLangGroups.length}{" "}
+                {filteredLangGroups.length === 1 ? "language" : "languages"} ·{" "}
+                {filteredLangGroups.reduce((sum, g) => sum + g.count, 0)} files
               </span>
             )}
           </div>

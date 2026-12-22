@@ -12,6 +12,7 @@ import {
   DEFAULT_OPENSUBTITLES_V3_ADDON,
   encodeStremioId,
   fetchSubtitles,
+  filterLanguageGroupsToPreferred,
   findNextEpisode,
   groupSubtitlesByLanguage,
   isNextEpisodePendingRaw,
@@ -607,5 +608,32 @@ describe("Stremio Addon Protocol & Subtitles", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it("filters language groups to only preferred languages with active and empty fallbacks", () => {
+    const groups = groupSubtitlesByLanguage(
+      [
+        { id: "1", url: "https://s/en", lang: "eng", addonName: "OS" },
+        { id: "2", url: "https://s/ko", lang: "kor", addonName: "OS" },
+        { id: "3", url: "https://s/fr", lang: "fra", addonName: "OS" },
+        { id: "4", url: "https://s/sq", lang: "alb", addonName: "OS" },
+        { id: "5", url: "https://s/ar", lang: "ara", addonName: "OS" },
+      ],
+      "eng,en,kor,ko,fre,fr"
+    );
+    expect(filterLanguageGroupsToPreferred(groups, "eng,en,kor,ko,fre,fr").map((g) => g.code)).toEqual([
+      "en",
+      "ko",
+      "fr",
+    ]);
+    expect(filterLanguageGroupsToPreferred(groups, "eng,en,kor,ko,fre,fr", "ar").map((g) => g.code)).toEqual([
+      "en",
+      "ko",
+      "fr",
+      "ar",
+    ]);
+    expect(filterLanguageGroupsToPreferred(groups, "jpn,ja").map((g) => g.code)).toEqual(
+      groups.map((g) => g.code)
+    );
   });
 });

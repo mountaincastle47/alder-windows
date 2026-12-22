@@ -1,6 +1,6 @@
 import { TtlCache } from "./cache";
 import { fetchJson } from "./http";
-import { findWorldLang } from "./languages";
+import { findWorldLang, parseLangPrefs } from "./languages";
 import type { AddonSubtitle, MetaDetail, MetaPreview, RawStream, StremioAddon, VideoEpisode } from "./types";
 
 const catalogCache = new TtlCache<MetaPreview[]>(5 * 60_000, 120);
@@ -509,6 +509,19 @@ export function groupSubtitlesByLanguage(
       if (b.code === "und" && a.code !== "und") return -1;
       return a.name.localeCompare(b.name);
     });
+}
+
+export function filterLanguageGroupsToPreferred(
+  groups: LanguageSubtitleGroup[],
+  preferredLangs?: string,
+  activeLangCode?: string | null
+): LanguageSubtitleGroup[] {
+  const preferredSet = new Set(parseLangPrefs(preferredLangs || "eng,en"));
+  const active = activeLangCode?.trim().toLowerCase();
+  const filtered = groups.filter(
+    (g) => preferredSet.has(g.code) || Boolean(active && g.code.toLowerCase() === active)
+  );
+  return filtered.length > 0 ? filtered : groups;
 }
 
 const KNOWN_RELEASE_GROUPS = [
