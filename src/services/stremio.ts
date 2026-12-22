@@ -403,8 +403,8 @@ const ISO_LANG_MAP: Array<{ code: string; name: string; aliases: string[] }> = [
   { code: "ko", name: "Korean", aliases: ["ko", "kor", "korean"] },
   { code: "en", name: "English", aliases: ["en", "eng", "english"] },
   { code: "ja", name: "Japanese", aliases: ["ja", "jpn", "japanese"] },
-  { code: "zh", name: "Chinese", aliases: ["zh", "chi", "zho", "chinese", "chs", "cht"] },
-  { code: "es", name: "Spanish", aliases: ["es", "spa", "spanish"] },
+  { code: "zh", name: "Chinese", aliases: ["zh", "chi", "zho", "chinese", "chs", "cht", "zht", "zhe", "zhc"] },
+  { code: "es", name: "Spanish", aliases: ["es", "spa", "spl", "spanish"] },
   { code: "fr", name: "French", aliases: ["fr", "fre", "fra", "french"] },
   { code: "de", name: "German", aliases: ["de", "ger", "deu", "german"] },
   { code: "it", name: "Italian", aliases: ["it", "ita", "italian"] },
@@ -677,6 +677,41 @@ export function sortAddonSubtitles(
   });
 }
 
+export const DEFAULT_OPENSUBTITLES_V3_ADDON: StremioAddon = {
+  transportUrl: "https://opensubtitles-v3.strem.io/manifest.json",
+  manifest: {
+    id: "org.stremio.opensubtitlesv3",
+    name: "OpenSubtitles v3",
+    version: "1.0.0",
+    resources: ["subtitles"],
+    types: ["movie", "series"],
+    idPrefixes: ["tt"],
+  },
+  flags: { official: true },
+};
+
+export function buildEffectiveSubtitleAddons(
+  addons: StremioAddon[],
+  type: string,
+  videoId: string
+): StremioAddon[] {
+  const subAddons = addons.filter((a) =>
+    addonSupportsResource(a, "subtitles", type, videoId)
+  );
+  const hasOsv3 = subAddons.some(
+    (a) =>
+      a.manifest?.id === "org.stremio.opensubtitlesv3" ||
+      a.transportUrl.toLowerCase().includes("opensubtitles-v3.strem.io")
+  );
+  if (
+    !hasOsv3 &&
+    addonSupportsResource(DEFAULT_OPENSUBTITLES_V3_ADDON, "subtitles", type, videoId)
+  ) {
+    subAddons.push(DEFAULT_OPENSUBTITLES_V3_ADDON);
+  }
+  return subAddons;
+}
+
 export async function fetchSubtitles(
   addons: StremioAddon[],
   type: string,
@@ -689,8 +724,14 @@ export async function fetchSubtitles(
     preferredLangs?: string;
   }
 ): Promise<AddonSubtitle[]> {
-  const subAddons = addons.filter((a) =>
-    addonSupportsResource(a, "subtitles", type, videoId)
+  const subAddons = buildEffectiveSubtitleAddons(addons, type, videoId);
+  const preferredCodes = Array.from(
+    new Set(
+      (opts?.preferredLangs || "")
+        .split(",")
+        .map((s) => normalizeLangGroup(s))
+        .filter((c) => c && c !== "und")
+    )
   );
 
   const extraParts: string[] = [];
@@ -723,16 +764,37 @@ export async function fetchSubtitles(
         rawSubs = [];
       }
 
-      if (rawSubs.length === 0 && extraStr) {
+      const returnedCodes = new Set(
+        rawSubs.map((s) => normalizeLangGroup(String(s?.lang ?? "und")))
+      );
+      const missingPreferred =
+        preferredCodes.length > 0 &&
+        preferredCodes.some((code) => !returnedCodes.has(code));
+
+      if (extraStr && (rawSubs.length === 0 || missingPreferred)) {
         try {
           const fallbackJson = await fetchJson<{ subtitles?: any[] }>(bareUrl, {
-            timeoutMs: 10000,
+            timeoutMs: 8000,
           });
-          rawSubs = Array.isArray(fallbackJson.subtitles)
+          const bareSubs = Array.isArray(fallbackJson.subtitles)
             ? fallbackJson.subtitles
             : [];
+          if (bareSubs.length > 0) {
+            const seenUrls = new Set(
+              rawSubs
+                .map((s) => (typeof s?.url === "string" ? s.url : ""))
+                .filter(Boolean)
+            );
+            for (const s of bareSubs) {
+              const u = typeof s?.url === "string" ? s.url : "";
+              if (u && !seenUrls.has(u)) {
+                seenUrls.add(u);
+                rawSubs.push(s);
+              }
+            }
+          }
         } catch {
-          rawSubs = [];
+          // keep primaryUrl results
         }
       }
 

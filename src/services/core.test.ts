@@ -6,9 +6,12 @@ import { autoOutroWindowMs, findActiveSkippableMarker, mergeTimelineMarkers, sho
 import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
 import {
   addonSupportsResource,
+  buildEffectiveSubtitleAddons,
   buildStremioLibraryPutItem,
   computeSafeResumeSecs,
+  DEFAULT_OPENSUBTITLES_V3_ADDON,
   encodeStremioId,
+  fetchSubtitles,
   findNextEpisode,
   groupSubtitlesByLanguage,
   isNextEpisodePendingRaw,
@@ -503,5 +506,106 @@ describe("Stremio Addon Protocol & Subtitles", () => {
       videoId: "tt1234567:1:1",
     });
     expect(rankedEn[0].url).toBe("https://s/en2");
+  });
+
+  it("appends OpenSubtitles v3 for IMDb IDs when missing without duplicating it", () => {
+    const proOnly = [
+      {
+        transportUrl: "https://opensubtitlespro.example/lang=en,ko/manifest.json",
+        manifest: {
+          id: "org.opensubtitles.pro",
+          name: "OpenSubtitles PRO",
+          resources: ["subtitles"],
+          types: ["movie", "series"],
+          idPrefixes: ["tt"],
+        },
+      },
+    ];
+    const effective = buildEffectiveSubtitleAddons(proOnly, "movie", "tt0477348");
+    expect(effective).toHaveLength(2);
+    expect(effective[1].manifest.id).toBe(DEFAULT_OPENSUBTITLES_V3_ADDON.manifest.id);
+
+    const alreadyHas = [...proOnly, DEFAULT_OPENSUBTITLES_V3_ADDON];
+    expect(buildEffectiveSubtitleAddons(alreadyHas, "series", "tt0903747:1:1")).toHaveLength(2);
+
+    const kitsuOnly = buildEffectiveSubtitleAddons(proOnly, "series", "kitsu:12345:1");
+    expect(kitsuOnly).toHaveLength(0);
+  });
+
+  it("falls back to OpenSubtitles v3 and bare URL when preferred language (French) is missing", async () => {
+    const originalFetch = globalThis.fetch;
+    const calledUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes("opensubtitlespro.example")) {
+        if (url.includes("videoHash=")) {
+          return new Response(
+            JSON.stringify({
+              subtitles: [
+                { id: "en1", url: "https://subs/pro-en.srt", lang: "eng" },
+                { id: "ko1", url: "https://subs/pro-ko.srt", lang: "kor" },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            subtitles: [
+              { id: "en1", url: "https://subs/pro-en.srt", lang: "eng" },
+              { id: "ko1", url: "https://subs/pro-ko.srt", lang: "kor" },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("opensubtitles-v3.strem.io")) {
+        if (url.includes("videoHash=")) {
+          return new Response(
+            JSON.stringify({
+              subtitles: [{ id: "en2", url: "https://subs/osv3-en.srt", lang: "eng" }],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            subtitles: [
+              { id: "en2", url: "https://subs/osv3-en.srt", lang: "eng" },
+              { id: "fr1", url: "https://subs/osv3-fr.srt", lang: "fra" },
+              { id: "es1", url: "https://subs/osv3-es.srt", lang: "spl" },
+              { id: "zh1", url: "https://subs/osv3-zh.srt", lang: "zht" },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const proAddon = {
+        transportUrl: "https://opensubtitlespro.example/lang=en,ko/manifest.json",
+        manifest: {
+          id: "org.opensubtitles.pro",
+          name: "OpenSubtitles PRO",
+          resources: ["subtitles"],
+          types: ["movie", "series"],
+          idPrefixes: ["tt"],
+        },
+      };
+      const subs = await fetchSubtitles([proAddon], "movie", "tt0477348", {
+        videoHash: "8e245d9679d31e12",
+        preferredLangs: "eng,en,kor,ko,fre,fr",
+      });
+      const groups = groupSubtitlesByLanguage(subs, "eng,en,kor,ko,fre,fr");
+      expect(groups.map((g) => g.code)).toEqual(["en", "ko", "fr", "zh", "es"]);
+      expect(groups[2].name).toBe("French");
+      expect(groups[2].count).toBe(1);
+      expect(calledUrls.some((u) => u.includes("opensubtitles-v3.strem.io") && !u.includes("videoHash="))).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
