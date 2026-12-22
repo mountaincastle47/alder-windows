@@ -523,13 +523,6 @@ fn inspect_and_maybe_rescale_srt_vtt(
         } else if (sfps - 24.0).abs() < 0.1 && (vfps - 25.0).abs() < 0.1 {
             scale_info = Some((24.0 / 25.0, "Auto-synced 24→25fps".into()));
         }
-    } else if let (Some(dur), Some(vfps)) = (video_duration_sec.filter(|d| *d > 120.0), video_fps.filter(|f| *f > 1.0)) {
-        let ratio = last_sec / dur;
-        if (0.935..=0.970).contains(&ratio) && (vfps - 23.976).abs() < 0.15 {
-            scale_info = Some((25.0 / 23.976, "Auto-synced 25→23.976fps".into()));
-        } else if (1.030..=1.065).contains(&ratio) && (vfps - 25.0).abs() < 0.1 {
-            scale_info = Some((23.976 / 25.0, "Auto-synced 23.976→25fps".into()));
-        }
     }
 
     let Some((scale, note)) = scale_info else {

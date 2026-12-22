@@ -1,45 +1,62 @@
--- Alder Full-Timeline Sequence Fingerprinting & Audio-VAD Live Subtitle Auto-Sync
+-- Alder Ultra-Fast Full-Timeline Sequence Fingerprinting & Audio-VAD Live Subtitle Auto-Sync
 -- Works across ANY audio/subtitle language pair (English+Korean, Foreign+English,
--- Foreign+Foreign) and handles large offsets (up to ±180s), split/merged translations,
--- scene cuts, and PAL<->NTSC framerate drift.
+-- Foreign+Foreign) and handles large offsets (up to ±360s), split/merged translations,
+-- continuous monologues, scene cuts, and PAL<->NTSC framerate drift.
 --
--- Tier 1 (Primary): Silently attaches an embedded text subtitle track as secondary-sid
---   and fingerprints its live cue sequence against the ENTIRE external subtitle timeline
---   using a two-stage Multi-Anchor Histogram + Continuous Speech-Interval F1 matcher.
--- Tier 2 (Fallback): When a video has NO embedded text subtitle tracks (e.g. MP4/PGS-only),
---   attaches a transparent pass-through lavfi astats filter, builds an adaptive 10Hz audio
---   speech-activity envelope, and Pearson cross-correlates it against the external SRT.
+-- Speed architecture:
+--   0. Instant 0.00s Resume Cache: remembers locked offset per (media, subtitle) pair.
+--   1. Progressive Tier 1 Lock:
+--        - 2 cues (~3-5s of dialogue) -> ultra-fast snap over ±90s if match is unambiguous
+--        - 3 cues (~5-9s of dialogue) -> full ±360s lock
+--        - 4+ cues -> full ±360s lock + continuous refinement & PAL<->NTSC instant drift lock
+--      Auto-cycles empty/forced embedded tracks within 8s (or 3 external cues with 0 embedded).
+--   2. Fast Tier 2 Audio-VAD Fallback (~14-18s): when a video has NO embedded text subtitles,
+--      attaches transparent pass-through lavfi astats and Pearson cross-correlates over ±120s.
 
 local mp = require 'mp'
+local utils = require 'mp.utils'
 
+local FAST_MAX_SHIFT = 90.0
 local EMB_MAX_SHIFT = 360.0
 local VAD_MAX_SHIFT = 120.0
 local HIST_BIN = 0.10
 local MIN_APPLY_OFFSET = 0.28
 local UPDATE_HYSTERESIS = 0.30
 local MAX_OBS_CUES = 18
-local MIN_OBS_CUES = 4
-local MIN_OBS_SPAN = 10.0
+local MIN_OBS_CUES = 2
 local VAD_STEP = 0.10
-local VAD_MIN_SAMPLES = 240   -- 24s of playback
-local VAD_MAX_SAMPLES = 400   -- 40s sliding window
+local VAD_MIN_SAMPLES = 140   -- 14s of playback (nearly 2x faster lock)
+local VAD_MAX_SAMPLES = 360   -- 36s sliding window
+local MAX_CACHE_ENTRIES = 160
+
+-- Pre-allocated histogram buffers to avoid per-cue allocations
+local MAX_HIST_BINS = math.floor((EMB_MAX_SHIFT * 2.0) / HIST_BIN) + 2
+local HIST_BINS = {}
+local HIST_SMOOTH = {}
+for b = 1, MAX_HIST_BINS do
+    HIST_BINS[b] = 0.0
+    HIST_SMOOTH[b] = 0.0
+end
 
 local state = {
     ext_sid = nil,
     ext_path = nil,
     ext_cues = {},            -- sorted array of { s = start_sec, e = end_sec }
+    ext_seen_cues = 0,        -- count of external cues observed while embedded anchor has 0
     anchor_sid = nil,
     tried_anchors = {},       -- set of embedded sids already tried
     anchor_attached_pos = nil,
     obs_cues = {},            -- recent { s = start_sec, e = end_sec } from embedded track
+    prev_top = nil,           -- { d = offset, n = cue_count } for consecutive-cue radar consensus
     locks = {},               -- history of high-confidence { t = mid_time, d = delay }
     applied_delay = nil,
+    provisional_lock = false, -- true if locked on 2 cues and still open to 3-6 cue verification
     drift_slope = 0.0,
     drift_ref_t = nil,
     drift_ref_d = nil,
     user_overrode = false,
     internal_delay_write = false,
-    last_time_pos = nil,
+    cache_key = nil,
     -- Audio-VAD fallback state
     vad_active = false,
     vad_samples = {},         -- array of { t = time_pos, db = rms_db }
@@ -61,10 +78,79 @@ end
 local function set_sub_delay_internal(val)
     state.internal_delay_write = true
     mp.set_property_number("sub-delay", val)
-    -- Clear guard shortly after so async property observer sees it
     mp.add_timeout(0.25, function()
         state.internal_delay_write = false
     end)
+end
+
+-- ============================================================================
+-- Persistent 0-Second Offset Cache (portable_config/sub_autosync_cache.json)
+-- ============================================================================
+
+local function get_cache_file()
+    local expanded = mp.command_native({"expand-path", "~~/sub_autosync_cache.json"})
+    if expanded and expanded ~= "" and not expanded:find("~~") then
+        return expanded
+    end
+    local tmp = os.getenv("TEMP") or os.getenv("TMP")
+    if tmp and tmp ~= "" then
+        return utils.join_path(tmp, "alder_sub_autosync_cache.json")
+    end
+    return nil
+end
+
+local function load_cache()
+    local path = get_cache_file()
+    if not path then return {} end
+    local f = io.open(path, "rb")
+    if not f then return {} end
+    local raw = f:read("*a")
+    f:close()
+    if not raw or #raw < 2 then return {} end
+    local ok, tbl = pcall(utils.parse_json, raw)
+    if ok and type(tbl) == "table" then return tbl end
+    return {}
+end
+
+local function save_cache_entry(key, offset, slope, ref_t)
+    if not key or key == "" then return end
+    local path = get_cache_file()
+    if not path then return end
+    local tbl = load_cache()
+    tbl[key] = {
+        d = tonumber(string.format("%.3f", offset)) or offset,
+        s = tonumber(string.format("%.5f", slope or 0.0)) or 0.0,
+        rt = tonumber(string.format("%.1f", ref_t or 0.0)) or 0.0,
+        ts = os.time(),
+    }
+    -- Prune oldest entries if cache grows large
+    local keys = {}
+    for k, v in pairs(tbl) do
+        keys[#keys + 1] = { k = k, ts = (type(v) == "table" and tonumber(v.ts)) or 0 }
+    end
+    if #keys > MAX_CACHE_ENTRIES then
+        table.sort(keys, function(a, b) return a.ts < b.ts end)
+        for i = 1, (#keys - MAX_CACHE_ENTRIES) do
+            tbl[keys[i].k] = nil
+        end
+    end
+    local ok, encoded = pcall(utils.format_json, tbl)
+    if ok and encoded then
+        local f = io.open(path, "wb")
+        if f then
+            f:write(encoded)
+            f:close()
+        end
+    end
+end
+
+local function build_cache_key(ext_path)
+    if not ext_path or ext_path == "" then return nil end
+    local title = mp.get_property("media-title") or mp.get_property("filename") or ""
+    local dur = math.floor((mp.get_property_number("duration", 0) or 0) / 5.0) * 5
+    if title == "" or dur <= 0 then return nil end
+    local base_sub = ext_path:match("([^/\\]+)$") or ext_path
+    return title .. "|" .. tostring(dur) .. "|" .. base_sub
 end
 
 -- ============================================================================
@@ -110,7 +196,6 @@ local function parse_external_cues(path)
     f:close()
     if not content or #content < 10 then return {} end
 
-    -- Strip UTF-8 BOM if present
     if content:sub(1, 3) == "\239\187\191" then
         content = content:sub(4)
     end
@@ -159,18 +244,19 @@ local function parse_external_cues(path)
 end
 
 -- ============================================================================
--- Core Interval Math & Full-Timeline Sequence Fingerprinting Matcher
+-- Core Interval Math & Ultra-Fast Progressive Sequence Fingerprinting Matcher
 -- ============================================================================
 
 local function merge_intervals(list)
-    if #list == 0 then return {}, 0.0 end
+    local n = #list
+    if n == 0 then return {}, 0.0 end
     local sorted = {}
-    for i = 1, #list do
+    for i = 1, n do
         sorted[i] = { s = list[i].s, e = list[i].e }
     end
     table.sort(sorted, function(a, b) return a.s < b.s end)
     local out = { sorted[1] }
-    for i = 2, #sorted do
+    for i = 2, n do
         local cur = sorted[i]
         local last = out[#out]
         if cur.s <= last.e + 0.02 then
@@ -200,17 +286,20 @@ local function lower_bound_cues(cues, target_s)
 end
 
 local function evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, ext_cues, delta)
-    -- Extract shifted external intervals intersecting [win_lo, win_hi]
     local k_lo = lower_bound_cues(ext_cues, win_lo - delta - 25.0)
     local shifted = {}
     local k_starts = {}
-    for i = k_lo, #ext_cues do
+    local k_ends = {}
+    local ext_n = #ext_cues
+    for i = k_lo, ext_n do
         local k = ext_cues[i]
         local ks = k.s + delta
         if ks > win_hi then break end
         local ke = k.e + delta
         if ke >= win_lo then
-            k_starts[#k_starts + 1] = ks
+            local idx = #k_starts + 1
+            k_starts[idx] = ks
+            k_ends[idx] = ke
             local cs = ks < win_lo and win_lo or ks
             local ce = ke > win_hi and win_hi or ke
             if ce > cs then
@@ -228,7 +317,8 @@ local function evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, 
     -- Exact two-pointer continuous interval intersection |obs_merged ∩ k_merged|
     local overlap = 0.0
     local i, j = 1, 1
-    while i <= #obs_merged and j <= #k_merged do
+    local om_n, km_n = #obs_merged, #k_merged
+    while i <= om_n and j <= km_n do
         local a = obs_merged[i]
         local b = k_merged[j]
         local s = a.s > b.s and a.s or b.s
@@ -236,53 +326,56 @@ local function evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, 
         if e > s then
             overlap = overlap + (e - s)
         end
-        if a.e < b.e then
-            i = i + 1
-        else
-            j = j + 1
-        end
+        if a.e < b.e then i = i + 1 else j = j + 1 end
     end
 
     local f1 = (2.0 * overlap) / (obs_total + k_total + 1e-6)
 
-    -- Cue-start + cue-end edge precision bonus (razor-sharp even inside continuous monologues!)
+    -- Cue-start + cue-end edge precision bonus (disambiguates monologues & short 2-3 cue bursts!)
     local start_sum = 0.0
+    local end_sum = 0.0
     local ks_idx = 1
     local ks_n = #k_starts
-    for m = 1, #obs_cues do
+    local obs_n = #obs_cues
+    for m = 1, obs_n do
         local es = obs_cues[m].s
+        local ee = obs_cues[m].e
         while ks_idx < ks_n and k_starts[ks_idx + 1] < es do
             ks_idx = ks_idx + 1
         end
-        local best_err = 999.0
-        if ks_idx <= ks_n then
-            local d1 = math.abs(es - k_starts[ks_idx])
-            if d1 < best_err then best_err = d1 end
+        local best_s = 999.0
+        local best_e = 999.0
+        local lo_k = ks_idx > 1 and (ks_idx - 1) or 1
+        local hi_k = ks_idx + 1 <= ks_n and (ks_idx + 1) or ks_n
+        for kk = lo_k, hi_k do
+            local ds = math.abs(es - k_starts[kk])
+            if ds < best_s then best_s = ds end
+            local de = math.abs(ee - k_ends[kk])
+            if de < best_e then best_e = de end
         end
-        if ks_idx + 1 <= ks_n then
-            local d2 = math.abs(es - k_starts[ks_idx + 1])
-            if d2 < best_err then best_err = d2 end
+        if best_s < 0.42 then
+            start_sum = start_sum + (1.0 - best_s / 0.42)
         end
-        if best_err < 0.42 then
-            start_sum = start_sum + (1.0 - best_err / 0.42)
+        if best_e < 0.48 then
+            end_sum = end_sum + (1.0 - best_e / 0.48)
         end
     end
-    local start_match = start_sum / #obs_cues
+    local edge_match = (0.68 * start_sum + 0.32 * end_sum) / obs_n
 
-    local score = 0.62 * f1 + 0.38 * start_match
+    local score = 0.60 * f1 + 0.40 * edge_match
     return score, f1
 end
 
-local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scale)
+local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scale, max_shift)
     local n_obs = #obs_cues
     if n_obs < MIN_OBS_CUES or #ext_cues < 5 then
         return nil
     end
 
     local span = obs_cues[n_obs].e - obs_cues[1].s
-    if span < MIN_OBS_SPAN then
-        return nil
-    end
+    if n_obs == 2 and span < 3.2 then return nil end
+    if n_obs == 3 and span < 5.0 then return nil end
+    if n_obs >= 4 and span < 7.0 then return nil end
 
     local is_scaled = math.abs(scale - 1.0) > 0.005
     local work_ext = ext_cues
@@ -296,26 +389,28 @@ local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scal
         end
     end
 
-    local num_bins = math.floor((EMB_MAX_SHIFT * 2.0) / HIST_BIN) + 1
-    local bins = {}
-    for b = 1, num_bins do bins[b] = 0.0 end
+    local num_bins = math.floor((max_shift * 2.0) / HIST_BIN) + 1
+    for b = 1, num_bins do HIST_BINS[b] = 0.0 end
 
+    local inv_bin = 1.0 / HIST_BIN
     local function vote(diff, weight)
-        if diff < -EMB_MAX_SHIFT or diff > EMB_MAX_SHIFT then return end
-        local idx = math.floor((diff + EMB_MAX_SHIFT) / HIST_BIN + 0.5) + 1
+        if diff < -max_shift or diff > max_shift then return end
+        local idx = math.floor((diff + max_shift) * inv_bin + 0.5) + 1
         if idx >= 1 and idx <= num_bins then
-            bins[idx] = bins[idx] + weight
+            HIST_BINS[idx] = HIST_BINS[idx] + weight
         end
     end
 
     -- Stage 1: Multi-Anchor Pairwise Vote Histogram
+    local work_n = #work_ext
     for i = 1, n_obs do
         local e = obs_cues[i]
         local em = (e.s + e.e) * 0.5
-        local k_lo = lower_bound_cues(work_ext, e.s - EMB_MAX_SHIFT - 5.0)
-        for j = k_lo, #work_ext do
+        local k_lo = lower_bound_cues(work_ext, e.s - max_shift - 5.0)
+        local k_max = e.s + max_shift + 5.0
+        for j = k_lo, work_n do
             local k = work_ext[j]
-            if k.s > e.s + EMB_MAX_SHIFT + 5.0 then break end
+            if k.s > k_max then break end
             local km = (k.s + k.e) * 0.5
             vote(e.s - k.s, 2.0)
             vote(em - km, 1.5)
@@ -324,22 +419,22 @@ local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scal
     end
 
     -- 5-bin triangular smoothing (±200ms)
-    local smooth = {}
     for b = 1, num_bins do
-        local v = bins[b]
-        if b > 1 then v = v + 0.75 * bins[b - 1] end
-        if b < num_bins then v = v + 0.75 * bins[b + 1] end
-        if b > 2 then v = v + 0.25 * bins[b - 2] end
-        if b < num_bins - 1 then v = v + 0.25 * bins[b + 2] end
-        smooth[b] = v
+        local v = HIST_BINS[b]
+        if b > 1 then v = v + 0.75 * HIST_BINS[b - 1] end
+        if b < num_bins then v = v + 0.75 * HIST_BINS[b + 1] end
+        if b > 2 then v = v + 0.25 * HIST_BINS[b - 2] end
+        if b < num_bins - 1 then v = v + 0.25 * HIST_BINS[b + 2] end
+        HIST_SMOOTH[b] = v
     end
 
-    -- Extract top 12 distinct local peaks separated by >= 1.2s
+    -- Extract top 8 distinct local peaks separated by >= 1.2s
     local peak_list = {}
+    local min_peak = (n_obs == 2) and 4.5 or 2.0
     for b = 2, num_bins - 1 do
-        local v = smooth[b]
-        if v > 1.5 and v >= smooth[b - 1] and v >= smooth[b + 1] then
-            local delta = (b - 1) * HIST_BIN - EMB_MAX_SHIFT
+        local v = HIST_SMOOTH[b]
+        if v >= min_peak and v >= HIST_SMOOTH[b - 1] and v >= HIST_SMOOTH[b + 1] then
+            local delta = (b - 1) * HIST_BIN - max_shift
             peak_list[#peak_list + 1] = { d = delta, v = v }
         end
     end
@@ -355,18 +450,18 @@ local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scal
 
     for i = 1, #peak_list do
         add_candidate(peak_list[i].d)
-        if #candidates >= 12 then break end
+        if #candidates >= 8 then break end
     end
     add_candidate(0.0)
-    if current_delay and math.abs(current_delay) <= EMB_MAX_SHIFT then
+    if current_delay and math.abs(current_delay) <= max_shift then
         add_candidate(current_delay)
     end
 
-    -- Stage 2: Continuous Speech-Activity F1 + Cue-Start Precision Evaluation
+    -- Stage 2: Continuous Speech-Activity F1 + Cue-Edge Precision Evaluation
     local obs_merged, obs_total = merge_intervals(obs_cues)
-    if obs_total < 1.5 then return nil end
-    local win_lo = obs_cues[1].s - 2.0
-    local win_hi = obs_cues[n_obs].e + 2.0
+    if obs_total < 1.2 then return nil end
+    local win_lo = obs_cues[1].s - 1.8
+    local win_hi = obs_cues[n_obs].e + 1.8
 
     local evaluated = {}
     for c = 1, #candidates do
@@ -374,7 +469,7 @@ local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scal
         local best_d = base_d
         local best_sc = -1.0
         local best_f1 = 0.0
-        for step = -10, 10 do
+        for step = -7, 7 do
             local d = base_d + step * 0.05
             local sc, f1 = evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, work_ext, d)
             if sc > best_sc then
@@ -394,7 +489,7 @@ local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scal
     local fine_d = top.d
     local fine_sc = top.score
     local fine_f1 = top.f1
-    for step = -6, 6 do
+    for step = -5, 5 do
         local d = top.d + step * 0.01
         local sc, f1 = evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, work_ext, d)
         if sc > fine_sc then
@@ -404,32 +499,63 @@ local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scal
         end
     end
 
-    -- Find strongest distinct runner-up peak (>= 2.5s away — beyond single-cue monologue overlap)
+    -- Find strongest distinct runner-up peak (>= 2.2s away)
     local second_sc = 0.0
     for i = 2, #evaluated do
-        if math.abs(evaluated[i].d - fine_d) >= 2.5 then
+        if math.abs(evaluated[i].d - fine_d) >= 2.2 then
             second_sc = evaluated[i].score
             break
         end
     end
 
-    -- Stage 3: Strict Peak-Dominance Confidence Gate
+    -- Stage 3: Progressive Peak-Dominance + Consecutive-Cue Consensus Gate
     local ratio = fine_sc / math.max(second_sc, 0.05)
     local margin = fine_sc - second_sc
+    local agrees_prev = state.prev_top ~= nil
+        and state.prev_top.n == (n_obs - 1)
+        and math.abs(fine_d - state.prev_top.d) <= 0.30
+
+    if not is_scaled then
+        state.prev_top = { d = fine_d, n = n_obs }
+    end
 
     local confident = false
+    local extreme_off = math.abs(fine_d) > 180.0
     if is_scaled then
-        if fine_f1 >= 0.55 and fine_sc >= 0.54 and ratio >= 1.25 and margin >= 0.10 then
+        if n_obs >= 9 and span >= 22.0 and fine_f1 >= 0.65 and fine_sc >= 0.62 and ratio >= 1.35 and margin >= 0.13 then
+            confident = true
+        end
+    elseif extreme_off then
+        -- Offsets beyond ±3 minutes require stronger multi-cue proof to prevent distant false snaps
+        if n_obs >= 6 and fine_f1 >= 0.56 and fine_sc >= 0.56 and ratio >= 1.25 and margin >= 0.10 then
+            confident = true
+        elseif n_obs >= 9 and fine_f1 >= 0.48 and fine_sc >= 0.48 and ratio >= 1.18 and margin >= 0.08 then
+            confident = true
+        end
+    elseif n_obs == 2 then
+        -- 2 cues alone: lock ONLY on an extraordinary lone match; otherwise seed prev_top for instant 3-cue lock!
+        if fine_f1 >= 0.85 and fine_sc >= 0.86 and ratio >= 1.60 and margin >= 0.26 then
+            confident = true
+        end
+    elseif n_obs == 3 then
+        -- Fast 3-cue lock (~4-9s of dialogue!) via consecutive-cue consensus OR strong single-shot dominance
+        if agrees_prev and fine_f1 >= 0.72 and fine_sc >= 0.72 and ratio >= 1.12 and margin >= 0.08 then
+            confident = true
+        elseif fine_f1 >= 0.72 and fine_sc >= 0.72 and ratio >= 1.35 and margin >= 0.15 then
             confident = true
         end
     elseif fine_f1 >= 0.42 then
-        if n_obs == 4 and fine_f1 >= 0.62 and fine_sc >= 0.60 and ratio >= 1.48 and margin >= 0.15 then
+        if n_obs == 4 and agrees_prev and fine_f1 >= 0.70 and fine_sc >= 0.70 and ratio >= 1.14 and margin >= 0.08 then
             confident = true
-        elseif n_obs >= 5 and fine_sc >= 0.52 and ratio >= 1.30 and margin >= 0.11 then
+        elseif n_obs == 4 and fine_f1 >= 0.54 and fine_sc >= 0.56 and ratio >= 1.30 and margin >= 0.12 then
+            confident = true
+        elseif n_obs >= 5 and agrees_prev and fine_f1 >= 0.68 and fine_sc >= 0.66 and ratio >= 1.14 and margin >= 0.08 then
+            confident = true
+        elseif n_obs >= 5 and fine_sc >= 0.52 and ratio >= 1.28 and margin >= 0.11 then
             confident = true
         elseif n_obs >= 7 and fine_sc >= 0.46 and ratio >= 1.18 and margin >= 0.07 then
             confident = true
-        elseif n_obs >= 8 and fine_f1 >= 0.70 and fine_sc >= 0.62 and ratio >= 1.07 and margin >= 0.045 then
+        elseif n_obs >= 8 and fine_f1 >= 0.70 and fine_sc >= 0.62 and ratio >= 1.08 and margin >= 0.05 then
             confident = true
         elseif n_obs >= 11 and fine_sc >= 0.43 and ratio >= 1.12 and margin >= 0.055 then
             confident = true
@@ -456,12 +582,18 @@ local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scal
 end
 
 local function find_best_offset_from_cues(obs_cues, ext_cues, current_delay)
-    local res = find_best_offset_at_scale(obs_cues, ext_cues, current_delay, 1.0)
+    local n_obs = #obs_cues
+    if n_obs < MIN_OBS_CUES then return nil end
+
+    -- At 2 cues, search tight ±90s window for ultra-fast snap with minimal false-peak risk
+    local search_win = (n_obs == 2) and FAST_MAX_SHIFT or EMB_MAX_SHIFT
+    local res = find_best_offset_at_scale(obs_cues, ext_cues, current_delay, 1.0, search_win)
     if res then return res end
-    -- Automatic PAL<->NTSC framerate mismatch fallback (25fps <-> 23.976fps)
-    if #obs_cues >= 7 then
-        local r1 = find_best_offset_at_scale(obs_cues, ext_cues, nil, 25.0 / 23.976)
-        local r2 = find_best_offset_at_scale(obs_cues, ext_cues, nil, 23.976 / 25.0)
+
+    -- Automatic PAL<->NTSC framerate mismatch fallback only at >= 9 cues (prevents premature 25fps false locks)
+    if n_obs >= 9 then
+        local r1 = find_best_offset_at_scale(obs_cues, ext_cues, nil, 25.0 / 23.976, EMB_MAX_SHIFT)
+        local r2 = find_best_offset_at_scale(obs_cues, ext_cues, nil, 23.976 / 25.0, EMB_MAX_SHIFT)
         if r1 and r2 then return (r1.score >= r2.score) and r1 or r2 end
         return r1 or r2
     end
@@ -469,7 +601,7 @@ local function find_best_offset_from_cues(obs_cues, ext_cues, current_delay)
 end
 
 -- ============================================================================
--- Tier 2: Audio-VAD Pearson Cross-Correlation (No Embedded Subtitles Fallback)
+-- Tier 2: Fast Audio-VAD Pearson Cross-Correlation (No Embedded Subtitles)
 -- ============================================================================
 
 local function find_best_offset_from_vad(vad_samples, ext_cues)
@@ -480,9 +612,8 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
 
     local t0 = vad_samples[1].t
     local t1 = vad_samples[n].t
-    if (t1 - t0) < 22.0 then return nil end
+    if (t1 - t0) < 13.0 then return nil end
 
-    -- Sort dB values to estimate noise floor (p20) and speech energy (p85)
     local dbs = {}
     for i = 1, n do dbs[i] = vad_samples[i].db end
     table.sort(dbs)
@@ -492,9 +623,8 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
     if dr < 6.0 then return nil end
     local thr = math.max(-48.0, p20 + 0.42 * dr)
 
-    -- Build uniform 10Hz binary audio speech grid over [t0, t1]
     local grid_len = math.floor((t1 - t0) / VAD_STEP) + 1
-    if grid_len < 200 or grid_len > 500 then return nil end
+    if grid_len < 120 or grid_len > 450 then return nil end
     local a_raw = {}
     for g = 1, grid_len do a_raw[g] = 0 end
     for i = 1, n do
@@ -504,30 +634,44 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         end
     end
 
-    -- Morphological close (fill <= 0.3s gaps) + open (remove <= 0.2s blips)
     local a = {}
+    local sum_a = 0.0
     for g = 1, grid_len do
         local cnt = 0
         for d = -1, 1 do
             local idx = g + d
             if idx >= 1 and idx <= grid_len and a_raw[idx] == 1 then cnt = cnt + 1 end
         end
-        a[g] = (cnt >= 2) and 1 or 0
+        if cnt >= 2 then
+            a[g] = 1
+            sum_a = sum_a + 1.0
+        else
+            a[g] = 0
+        end
     end
 
-    local sum_a = 0.0
-    for g = 1, grid_len do sum_a = sum_a + a[g] end
     local frac_a = sum_a / grid_len
-    if frac_a < 0.08 or frac_a > 0.88 then return nil end
-    local mean_a = frac_a
-    local var_a = 0.0
+    if frac_a < 0.14 or frac_a > 0.85 then return nil end
+
+    -- Require >= 4 distinct speech bursts spanning >= 10s so silent intros + 1 sentence never false-lock!
+    local bursts = 0
+    local first_sp, last_sp = nil, nil
     for g = 1, grid_len do
-        local da = a[g] - mean_a
-        var_a = var_a + da * da
+        if a[g] == 1 then
+            if not first_sp then first_sp = g end
+            last_sp = g
+            if g == 1 or a[g - 1] == 0 then
+                bursts = bursts + 1
+            end
+        end
     end
+    if bursts < 4 or not first_sp or not last_sp or ((last_sp - first_sp) * VAD_STEP) < 9.5 then
+        return nil
+    end
+
+    local var_a = sum_a - (sum_a * sum_a) / grid_len
     if var_a < 1.0 then return nil end
 
-    -- Rasterize external cues onto 10Hz grid covering [t0 - VAD_MAX_SHIFT, t1 + VAD_MAX_SHIFT]
     local k_origin = t0 - VAD_MAX_SHIFT
     local pad_steps = math.floor((VAD_MAX_SHIFT * 2.0) / VAD_STEP)
     local k_len = grid_len + pad_steps + 4
@@ -544,23 +688,18 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         for g = g1, g2 do k_grid[g] = 1 end
     end
 
-    -- Prefix sums on k_grid for O(1) mean/variance per lag
     local k_pref = { [0] = 0 }
     for idx = 1, k_len do
         k_pref[idx] = k_pref[idx - 1] + k_grid[idx]
     end
 
-    -- Scan lags at 0.20s steps first, then refine top peaks at 0.10s
-    -- If external subtitle needs delay delta, audio at t matches external cue at (t - delta):
-    -- k_time = t0 + (g - 1)*step - delta => k_idx = (t0 - delta - k_origin)/step + g = (VAD_MAX_SHIFT - delta)/step + g
     local max_lag = math.floor(VAD_MAX_SHIFT / VAD_STEP)
     local scores = {}
     local function corr_at_lag(lag_steps)
-        -- delta = lag_steps * VAD_STEP
         local base = max_lag - lag_steps
         if base < 0 or base + grid_len > k_len then return -1.0 end
         local sum_k = k_pref[base + grid_len] - k_pref[base]
-        if sum_k < 10 or sum_k > grid_len - 10 then return -1.0 end
+        if sum_k < 8 or sum_k > grid_len - 8 then return -1.0 end
         local dot = 0
         for g = 1, grid_len do
             if a[g] == 1 and k_grid[base + g] == 1 then
@@ -584,7 +723,6 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         end
     end
 
-    -- Refine ±2 steps around best_lag at 1-step (0.10s) resolution
     for lag = best_lag - 2, best_lag + 2 do
         local r = corr_at_lag(lag)
         if r > best_r then
@@ -593,7 +731,6 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         end
     end
 
-    -- Find runner-up at least 2.0s (20 steps) away
     local second_r = -1.0
     for lag = -max_lag, max_lag, 2 do
         if math.abs(lag - best_lag) >= 20 then
@@ -609,6 +746,7 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         r = best_r,
         second_r = second_r,
         margin = margin,
+        dur = t1 - t0,
     }
 end
 
@@ -639,6 +777,22 @@ local function stop_timers()
         state.anchor_check_timer = nil
     end
     stop_vad()
+end
+
+local function ensure_drift_timer()
+    if state.drift_timer then return end
+    state.drift_timer = mp.add_periodic_timer(2.5, function()
+        if state.user_overrode or not state.drift_ref_t or math.abs(state.drift_slope) < 0.008 then return end
+        if mp.get_property_bool("pause", false) then return end
+        local p = mp.get_property_number("time-pos")
+        if not p then return end
+        local target = state.drift_ref_d + state.drift_slope * (p - state.drift_ref_t)
+        if not state.applied_delay or math.abs(target - state.applied_delay) >= 0.12 then
+            state.applied_delay = target
+            set_sub_delay_internal(target)
+            set_status(string.format("Auto-Sync: %+.2fs (FPS drift locked)", target))
+        end
+    end)
 end
 
 local function rank_embedded_text_subs(exclude_id)
@@ -689,7 +843,6 @@ local function start_vad_fallback()
         local pos = mp.get_property_number("time-pos")
         if not pos or pos < 0 then return end
 
-        -- Detect seeks in VAD mode
         if #state.vad_samples > 0 then
             local prev_t = state.vad_samples[#state.vad_samples].t
             if pos < prev_t - 0.5 or pos > prev_t + 3.0 then
@@ -702,7 +855,6 @@ local function start_vad_fallback()
         local meta = mp.get_property_native("af-metadata/aldervad")
         local rms_str = meta and (meta["lavfi.astats.Overall.RMS_level"] or meta["lavfi.astats.1.RMS_level"])
         local rms = tonumber(rms_str)
-        -- Guard against "-inf" (-math.huge) or NaN from lavfi astats on digital silence!
         if not rms or rms ~= rms or rms == -math.huge or rms < -80.0 then
             rms = -80.0
         elseif rms > 0.0 then
@@ -714,35 +866,42 @@ local function start_vad_fallback()
             table.remove(state.vad_samples, 1)
         end
 
-        if #state.vad_samples >= VAD_MIN_SAMPLES and (#state.vad_samples % 20 == 0) then
+        -- Evaluate every 1.0s once >= 14s collected (nearly 2x faster than 24s!)
+        if #state.vad_samples >= VAD_MIN_SAMPLES and (#state.vad_samples % 10 == 0) then
             local res = find_best_offset_from_vad(state.vad_samples, state.ext_cues)
             if res then
                 log_info("Audio-VAD eval n=%d best=%+.2fs r=%.3f second=%.3f margin=%.3f",
                     #state.vad_samples, res.offset, res.r, res.second_r, res.margin)
-                local strong = (res.r >= 0.30 and res.margin >= 0.09)
+                local early = (#state.vad_samples < 200)
+                local strong = early and (res.r >= 0.40 and res.margin >= 0.12)
+                    or (not early and res.r >= 0.30 and res.margin >= 0.09)
                 local confirmed = false
-                if not strong and res.r >= 0.22 and res.margin >= 0.05 then
-                    if state.vad_last_cand and math.abs(state.vad_last_cand.d - res.offset) <= 0.55 then
+                local min_r = early and 0.30 or 0.22
+                local min_m = early and 0.08 or 0.05
+                if not strong and res.r >= min_r and res.margin >= min_m then
+                    if state.vad_last_cand and math.abs(state.vad_last_cand.d - res.offset) <= 0.45 then
                         confirmed = true
                     else
                         state.vad_last_cand = { d = res.offset, t = pos }
                     end
                 end
                 if strong or confirmed then
+                    local locked_n = #state.vad_samples
                     state.vad_locked = true
                     stop_vad()
-                    if math.abs(res.offset) >= MIN_APPLY_OFFSET then
-                        state.applied_delay = res.offset
-                        set_sub_delay_internal(res.offset)
-                        local label = string.format("Auto-Sync: %+.2fs (audio)", res.offset)
+                    local final_off = (math.abs(res.offset) >= MIN_APPLY_OFFSET) and res.offset or 0.0
+                    state.applied_delay = final_off
+                    if final_off ~= 0.0 then
+                        set_sub_delay_internal(final_off)
+                        local label = string.format("Auto-Sync: %+.2fs (audio)", final_off)
                         set_status(label)
-                        mp.osd_message("Alder " .. label, 3.5)
-                        log_info("Audio-VAD locked offset=%+.2fs (r=%.3f margin=%.3f)", res.offset, res.r, res.margin)
+                        mp.osd_message("Alder " .. label, 3.0)
+                        log_info("Audio-VAD locked offset=%+.2fs (n=%d r=%.3f margin=%.3f)", final_off, locked_n, res.r, res.margin)
                     else
-                        state.applied_delay = 0.0
                         set_status("Auto-Sync: in sync (audio)")
                         log_info("Audio-VAD confirmed in sync (offset=%+.2fs r=%.3f)", res.offset, res.r)
                     end
+                    save_cache_entry(state.cache_key, final_off, 0.0, pos)
                 end
             end
         end
@@ -754,7 +913,6 @@ local function attach_next_anchor()
 
     local ranked = rank_embedded_text_subs(state.ext_sid)
     if #ranked == 0 then
-        -- No embedded text subtitles left to try -> fall back to Audio-VAD!
         if state.anchor_sid then
             mp.set_property("secondary-sid", "no")
             state.anchor_sid = nil
@@ -766,19 +924,24 @@ local function attach_next_anchor()
     local pick = ranked[1]
     state.anchor_sid = pick.id
     state.obs_cues = {}
+    state.ext_seen_cues = 0
     state.anchor_attached_pos = mp.get_property_number("time-pos", 0) or 0
     mp.set_property("secondary-sub-visibility", "no")
     mp.set_property_number("secondary-sid", pick.id)
-    set_status("Auto-Sync: syncing to embedded track…")
+    if state.applied_delay == nil then
+        set_status("Auto-Sync: syncing to embedded track…")
+    end
     log_info("Attached embedded anchor sid=%d (%s) for ext_sid=%d (%d cues)", pick.id, pick.title, state.ext_sid, #state.ext_cues)
 
     if state.anchor_check_timer then state.anchor_check_timer:kill() end
-    state.anchor_check_timer = mp.add_timeout(22.0, function()
-        -- If this embedded track produced < 2 cues after 22s of playback (e.g., forced/empty track), try next track
+    -- Only cycle away quickly if this track is forced/signs; for a full track wait 40s because
+    -- slow movie intros or early external subs naturally show external cues before embedded dialogue begins!
+    local wait_sec = (pick.score < -100) and 12.0 or 40.0
+    state.anchor_check_timer = mp.add_timeout(wait_sec, function()
         if state.anchor_sid == pick.id and #state.obs_cues < 2 and not state.user_overrode then
             local cur_pos = mp.get_property_number("time-pos", 0) or 0
-            if cur_pos - (state.anchor_attached_pos or 0) >= 15.0 then
-                log_info("Anchor sid=%d yielded %d cues after 22s; cycling anchor", pick.id, #state.obs_cues)
+            if cur_pos - (state.anchor_attached_pos or 0) >= (wait_sec * 0.7) then
+                log_info("Anchor sid=%d yielded %d cues after %.0fs; cycling anchor", pick.id, #state.obs_cues, wait_sec)
                 state.tried_anchors[pick.id] = true
                 state.anchor_sid = nil
                 attach_next_anchor()
@@ -796,23 +959,9 @@ local function apply_lock_result(res)
         state.drift_ref_t = t_mid
         state.drift_ref_d = offset
         log_info("Instant PAL<->NTSC drift detected slope=%.5f at t=%.1fs", res.detected_slope, t_mid)
-        if not state.drift_timer then
-            state.drift_timer = mp.add_periodic_timer(3.0, function()
-                if state.user_overrode or not state.drift_ref_t or math.abs(state.drift_slope) < 0.008 then return end
-                if mp.get_property_bool("pause", false) then return end
-                local p = mp.get_property_number("time-pos")
-                if not p then return end
-                local target = state.drift_ref_d + state.drift_slope * (p - state.drift_ref_t)
-                if not state.applied_delay or math.abs(target - state.applied_delay) >= 0.15 then
-                    state.applied_delay = target
-                    set_sub_delay_internal(target)
-                    set_status(string.format("Auto-Sync: %+.2fs (FPS drift locked)", target))
-                end
-            end)
-        end
+        ensure_drift_timer()
     end
 
-    -- Record anchor for continuous linear FPS drift detection
     if #state.locks == 0 or math.abs(t_mid - state.locks[#state.locks].t) >= 45.0 then
         state.locks[#state.locks + 1] = { t = t_mid, d = offset }
         if #state.locks > 8 then table.remove(state.locks, 1) end
@@ -820,7 +969,6 @@ local function apply_lock_result(res)
         state.locks[#state.locks] = { t = t_mid, d = offset }
     end
 
-    -- Check for steady linear FPS drift (e.g. PAL 25fps <-> NTSC 23.976fps)
     if #state.locks >= 2 then
         local first = state.locks[1]
         local last = state.locks[#state.locks]
@@ -833,48 +981,50 @@ local function apply_lock_result(res)
                 state.drift_ref_t = last.t
                 state.drift_ref_d = last.d
                 log_info("Detected linear subtitle drift slope=%.5f (%.2f%%/min)", slope, slope * 100.0)
-                if not state.drift_timer then
-                    state.drift_timer = mp.add_periodic_timer(3.0, function()
-                        if state.user_overrode or not state.drift_ref_t or math.abs(state.drift_slope) < 0.008 then return end
-                        if mp.get_property_bool("pause", false) then return end
-                        local p = mp.get_property_number("time-pos")
-                        if not p then return end
-                        local target = state.drift_ref_d + state.drift_slope * (p - state.drift_ref_t)
-                        if not state.applied_delay or math.abs(target - state.applied_delay) >= 0.15 then
-                            state.applied_delay = target
-                            set_sub_delay_internal(target)
-                            set_status(string.format("Auto-Sync: %+.2fs (FPS drift locked)", target))
-                        end
-                    end)
-                end
+                ensure_drift_timer()
             end
         end
     end
 
     local cur = state.applied_delay
+    local is_provisional = (res.n_cues == 2)
     if cur == nil then
         if math.abs(offset) < MIN_APPLY_OFFSET then
             state.applied_delay = 0.0
+            state.provisional_lock = is_provisional
             set_status("Auto-Sync: in sync")
             log_info("Confirmed subtitle already in sync (offset=%+.3fs, F1=%.2f, ratio=%.2f, cues=%d)",
                 offset, res.f1, res.ratio, res.n_cues)
+            if not is_provisional then
+                save_cache_entry(state.cache_key, 0.0, state.drift_slope, t_mid)
+            end
         else
             state.applied_delay = offset
+            state.provisional_lock = is_provisional
             set_sub_delay_internal(offset)
             local label = string.format("Auto-Sync: %+.2fs (locked)", offset)
             set_status(label)
-            mp.osd_message("Alder " .. label, 3.5)
+            mp.osd_message("Alder " .. label, 3.0)
             log_info("Locked subtitle delay=%+.3fs (F1=%.2f, score=%.2f, ratio=%.2f, cues=%d)",
                 offset, res.f1, res.score, res.ratio, res.n_cues)
+            if not is_provisional then
+                save_cache_entry(state.cache_key, offset, state.drift_slope, t_mid)
+            end
         end
-    elseif math.abs(offset - cur) >= UPDATE_HYSTERESIS then
-        state.applied_delay = offset
-        set_sub_delay_internal(offset)
-        local label = string.format("Auto-Sync: %+.2fs (refined)", offset)
-        set_status(label)
-        mp.osd_message("Alder " .. label, 2.5)
-        log_info("Refined subtitle delay=%+.3fs (prev=%+.3fs, F1=%.2f, cues=%d)",
-            offset, cur, res.f1, res.n_cues)
+    elseif math.abs(offset - cur) >= UPDATE_HYSTERESIS or (state.provisional_lock and not is_provisional) then
+        state.provisional_lock = is_provisional
+        if math.abs(offset - cur) >= UPDATE_HYSTERESIS then
+            state.applied_delay = offset
+            set_sub_delay_internal(offset)
+            local label = string.format("Auto-Sync: %+.2fs (refined)", offset)
+            set_status(label)
+            mp.osd_message("Alder " .. label, 2.0)
+            log_info("Refined subtitle delay=%+.3fs (prev=%+.3fs, F1=%.2f, cues=%d)",
+                offset, cur, res.f1, res.n_cues)
+        end
+        if not is_provisional then
+            save_cache_entry(state.cache_key, state.applied_delay or offset, state.drift_slope, t_mid)
+        end
     end
 end
 
@@ -884,7 +1034,6 @@ local function on_embedded_cue(es, ee)
     if not ee or ee <= es + 0.08 then ee = es + 1.8 end
     if (ee - es) > 25.0 then return end
 
-    -- Deduplicate identical cue starts
     for i = #state.obs_cues, math.max(1, #state.obs_cues - 4), -1 do
         if math.abs(state.obs_cues[i].s - es) < 0.06 then
             if ee > state.obs_cues[i].e then state.obs_cues[i].e = ee end
@@ -892,11 +1041,11 @@ local function on_embedded_cue(es, ee)
         end
     end
 
-    -- If playback jumped far from the previous observed cue (seek), reset window cleanly
     if #state.obs_cues > 0 then
         local last_s = state.obs_cues[#state.obs_cues].s
         if es < last_s - 2.0 or es > last_s + 45.0 then
             state.obs_cues = {}
+            state.prev_top = nil
         end
     end
 
@@ -926,7 +1075,6 @@ local function reset_for_new_track(force_resync)
         end
     end
 
-    -- Avoid duplicate reset when track-list / file-loaded fires for the exact same already-active external track
     if not force_resync and sid and sid == state.ext_sid and active and active.external
         and active["external-filename"] == state.ext_path and #state.ext_cues >= 5 then
         return
@@ -940,15 +1088,19 @@ local function reset_for_new_track(force_resync)
     state.ext_sid = nil
     state.ext_path = nil
     state.ext_cues = {}
+    state.ext_seen_cues = 0
     state.tried_anchors = {}
     state.obs_cues = {}
+    state.prev_top = nil
     state.locks = {}
     state.applied_delay = nil
+    state.provisional_lock = false
     state.drift_slope = 0.0
     state.drift_ref_t = nil
     state.drift_ref_d = nil
     state.user_overrode = false
     state.vad_locked = false
+    state.cache_key = nil
     set_status("")
 
     if not active or not active.external then return end
@@ -965,9 +1117,36 @@ local function reset_for_new_track(force_resync)
     state.ext_sid = sid
     state.ext_path = path
     state.ext_cues = cues
-    if force_resync then
+    state.cache_key = build_cache_key(path)
+
+    -- 0.00-second instant cache restore (unless manual force_resync requested)
+    if not force_resync and state.cache_key then
+        local cached = load_cache()[state.cache_key]
+        if type(cached) == "table" and type(cached.d) == "number" then
+            local pos = mp.get_property_number("time-pos", 0) or 0
+            local slope = tonumber(cached.s) or 0.0
+            local ref_t = tonumber(cached.rt) or pos
+            local d = cached.d
+            if math.abs(slope) >= 0.008 then
+                d = cached.d + slope * (pos - ref_t)
+                state.drift_slope = slope
+                state.drift_ref_t = ref_t
+                state.drift_ref_d = cached.d
+                ensure_drift_timer()
+            end
+            state.applied_delay = d
+            set_sub_delay_internal(d)
+            if math.abs(d) >= MIN_APPLY_OFFSET then
+                set_status(string.format("Auto-Sync: %+.2fs (instant)", d))
+            else
+                set_status("Auto-Sync: in sync (instant)")
+            end
+            log_info("Restored cached auto-sync delay=%+.3fs slope=%.5f in 0ms", d, slope)
+        end
+    elseif force_resync then
         set_sub_delay_internal(0.0)
     end
+
     attach_next_anchor()
 end
 
@@ -990,6 +1169,7 @@ end)
 
 mp.register_event("seek", function()
     state.obs_cues = {}
+    state.prev_top = nil
     state.vad_samples = {}
     state.vad_last_cand = nil
 end)
@@ -1018,7 +1198,6 @@ mp.observe_property("sub-delay", "number", function(_, val)
     if state.internal_delay_write then return end
     if state.applied_delay ~= nil and math.abs(val - state.applied_delay) < 0.05 then return end
     if state.applied_delay == nil and math.abs(val) < 0.05 then return end
-    -- User manually adjusted subtitle delay: pause auto-sync for this track so we never fight them
     state.user_overrode = true
     stop_timers()
     if state.anchor_sid then

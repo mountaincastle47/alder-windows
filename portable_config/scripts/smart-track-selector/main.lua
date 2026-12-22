@@ -968,6 +968,22 @@ local function defend_subtitle(name, value)
 
     if (state.defense_active or state.external_sub_watch) and state.best_sid then
         if value and not track_ids_equal(value, state.best_sid) then
+            -- Never override an explicitly loaded external/addon subtitle track (e.g. Alder Smart Subtitle Picker)
+            local is_external_sub = false
+            local tl = mp.get_property_native("track-list", {})
+            for _, t in ipairs(tl) do
+                if t.type == "sub" and track_ids_equal(t.id, value) and t.external then
+                    is_external_sub = true
+                    break
+                end
+            end
+            if is_external_sub then
+                state.best_sid = value
+                state.defense_active = false
+                state.external_sub_watch = false
+                log_verbose(string.format("Accepted external subtitle track #%s (yielded defense)", tostring(value)))
+                return
+            end
             trace("property-change", {
                 property = "sid",
                 value = value,
