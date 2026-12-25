@@ -61,7 +61,7 @@ local state = {
     cache_key = nil,
     -- Audio-VAD fallback state
     vad_active = false,
-    vad_samples = {},         -- array of { t = time_pos, db = rms_db }
+    vad_samples = {},         -- array of { t = time_pos, db = rms_db, ch = {c1,c2,c3} }
     vad_last_cand = nil,      -- { d = offset, t = time_pos }
     vad_locked = false,
     vad_timer = nil,
@@ -883,18 +883,21 @@ local function start_vad_fallback()
 
         local meta = mp.get_property_native("af-metadata/aldervad")
         local ch_count = mp.get_property_number("audio-params/channel-count", 2) or 2
+        local ch1, ch2, ch3 = nil, nil, nil
         local rms = nil
         if meta then
-            -- Center-channel dialogue isolation for 5.1 / 7.1 surround tracks
-            local fc = tonumber(meta["lavfi.astats.3.RMS_level"])
-            local fl = tonumber(meta["lavfi.astats.1.RMS_level"])
-            local fr = tonumber(meta["lavfi.astats.2.RMS_level"])
-            if ch_count >= 5 and fc and fl and fr and fc == fc and fl == fl and fr == fr then
-                if fc < -52.0 then
-                    rms = -80.0
-                else
-                    rms = fc - 0.55 * math.max(fl, fr)
+            ch1 = tonumber(meta["lavfi.astats.1.RMS_level"])
+            ch2 = tonumber(meta["lavfi.astats.2.RMS_level"])
+            ch3 = tonumber(meta["lavfi.astats.3.RMS_level"])
+            if ch_count >= 5 and ch1 and ch2 and ch3 then
+                local function clamp_db(x)
+                    if not x or x ~= x or x == -math.huge or x < -80.0 then return -80.0 end
+                    if x > 0.0 then return 0.0 end
+                    return x
                 end
+                ch1, ch2, ch3 = clamp_db(ch1), clamp_db(ch2), clamp_db(ch3)
+                -- Default isolate index 3 (standard WAVE/AC-3/DTS FC); dynamic selector below picks AAC FC (idx 2) automatically
+                rms = (ch3 < -52.0) and -80.0 or (ch3 - 0.55 * math.max(ch1, ch2))
             else
                 rms = tonumber(meta["lavfi.astats.Overall.RMS_level"] or meta["lavfi.astats.1.RMS_level"])
             end
@@ -905,14 +908,42 @@ local function start_vad_fallback()
             rms = 0.0
         end
 
-        state.vad_samples[#state.vad_samples + 1] = { t = pos, db = rms }
+        state.vad_samples[#state.vad_samples + 1] = { t = pos, db = rms, c1 = ch1, c2 = ch2, c3 = ch3 }
         if #state.vad_samples > VAD_MAX_SAMPLES then
             table.remove(state.vad_samples, 1)
         end
 
         -- Evaluate every 1.0s once >= 14s collected
         if #state.vad_samples >= VAD_MIN_SAMPLES and (#state.vad_samples % 10 == 0) then
-            local res = find_best_offset_from_vad(state.vad_samples, state.ext_cues)
+            -- If 5.1/7.1 surround, dynamically pick whichever front channel (FL/FC/FR) has highest
+            -- dynamic range (p85 - p25) so BOTH AC-3/DTS (FC=3) AND AAC (FC=2) work identically!
+            local eval_samples = state.vad_samples
+            if ch_count >= 5 and state.vad_samples[1].c1 and state.vad_samples[1].c2 and state.vad_samples[1].c3 then
+                local function ch_dr(key)
+                    local arr = {}
+                    for k = 1, #state.vad_samples do arr[k] = state.vad_samples[k][key] or -80.0 end
+                    table.sort(arr)
+                    return arr[math.max(1, math.floor(#arr * 0.85))] - arr[math.max(1, math.floor(#arr * 0.25))]
+                end
+                local dr1, dr2, dr3 = ch_dr("c1"), ch_dr("c2"), ch_dr("c3")
+                local best_k = "c3"
+                local best_dr = dr3
+                if dr2 > best_dr then best_k = "c2"; best_dr = dr2 end
+                if dr1 > best_dr then best_k = "c1"; best_dr = dr1 end
+                if best_dr >= 6.0 then
+                    eval_samples = {}
+                    for k = 1, #state.vad_samples do
+                        local s = state.vad_samples[k]
+                        local fc_v = s[best_k] or -80.0
+                        local o1 = (best_k == "c1") and (s.c2 or -80.0) or (s.c1 or -80.0)
+                        local o2 = (best_k == "c3") and (s.c2 or -80.0) or (s.c3 or -80.0)
+                        local iso = (fc_v < -52.0) and -80.0 or (fc_v - 0.55 * math.max(o1, o2))
+                        if iso < -80.0 then iso = -80.0 elseif iso > 0.0 then iso = 0.0 end
+                        eval_samples[k] = { t = s.t, db = iso }
+                    end
+                end
+            end
+            local res = find_best_offset_from_vad(eval_samples, state.ext_cues)
             if res then
                 log_info("Audio-VAD eval n=%d best=%+.2fs r=%.3f second=%.3f margin=%.3f",
                     #state.vad_samples, res.offset, res.r, res.second_r, res.margin)
