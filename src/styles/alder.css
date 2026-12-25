@@ -146,10 +146,12 @@ html.playing-video #root {
   color: #0b0c0f;
   background: #f3f4f7;
 }
-.nav-btn[title]:hover::after {
+.nav-rail .nav-btn[title]:hover::after {
   content: attr(title);
   position: absolute;
   left: 56px;
+  top: 50%;
+  transform: translateY(-50%);
   background: rgba(15, 17, 22, 0.96);
   color: #fff;
   border: 1px solid var(--border-strong);
@@ -159,6 +161,42 @@ html.playing-video #root {
   white-space: nowrap;
   pointer-events: none;
   z-index: 100;
+}
+.player-top .nav-btn[data-tooltip]:hover::after,
+.player-top .nav-btn[title]:hover::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  left: auto;
+  background: rgba(15, 17, 22, 0.96);
+  color: #fff;
+  border: 1px solid var(--border-strong);
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 140;
+}
+.player-top .nav-btn[title]:not([data-tooltip]):hover::after {
+  content: attr(title);
+}
+.player-bottom .nav-btn[title]:hover::after {
+  content: attr(title);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 17, 22, 0.96);
+  color: #fff;
+  border: 1px solid var(--border-strong);
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 140;
 }
 
 .nav-spacer {

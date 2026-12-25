@@ -21,7 +21,7 @@ export async function fetchIntroDbSegments(
     return { segments: [], outroAtMs: 0 };
   }
   try {
-    const url = `https://api.introdb.app/segments?imdbId=${encodeURIComponent(imdbId)}&season=${season}&episode=${episode}`;
+    const url = `https://api.introdb.app/segments?imdb_id=${encodeURIComponent(imdbId)}&season=${season}&episode=${episode}`;
     const data = await fetchJson<any>(url, { timeoutMs: 3500 });
     const segments: IntroSegment[] = [];
     let outroAtMs = 0;

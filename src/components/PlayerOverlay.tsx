@@ -38,6 +38,7 @@ import type {
 } from "../services/types";
 
 interface Props {
+  videoId?: string;
   title: string;
   subtitle?: string;
   timePos: number;
@@ -85,6 +86,7 @@ function fmtTime(sec: number): string {
 }
 
 export const PlayerOverlay: React.FC<Props> = ({
+  videoId = "",
   title,
   subtitle,
   timePos,
@@ -264,11 +266,14 @@ export const PlayerOverlay: React.FC<Props> = ({
     setActiveAddonSubUrl(null);
     setActiveSubLangCode(null);
     setSubPickerStatus("");
+    setAddonSubError("");
+    setSubDelay(0);
+    setEditingDelay(false);
     setTriedSubUrls([]);
     setShowSubFiles(false);
     setPreloadEnabled(false);
     autoAppliedSubRef.current = false;
-  }, [currentStreamIdx, title]);
+  }, [videoId, currentStreamIdx, title]);
 
   // Auto-apply remembered per-title subtitle language or Settings priority order
   useEffect(() => {
@@ -279,7 +284,9 @@ export const PlayerOverlay: React.FC<Props> = ({
       return;
     }
     if (addonSubtitles.length === 0) return;
-    const selEmb = tracks.find((t) => t.type === "sub" && t.selected && !t.external);
+    const selEmb = rememberedSubLang
+      ? null
+      : tracks.find((t) => t.type === "sub" && t.selected && !t.external);
     const grp = pickAutoSubtitleGroup({
       langGroups,
       preferredLangs: settings.subLangs,
@@ -290,7 +297,7 @@ export const PlayerOverlay: React.FC<Props> = ({
     if (grp) {
       void pickBestForLanguage(grp, [], false);
     }
-  }, [rememberedSubLang, addonSubtitles.length, langGroups, settings.subLangs, tracks, subPickerBusy]);
+  }, [videoId, rememberedSubLang, addonSubtitles.length, langGroups, settings.subLangs, tracks, subPickerBusy]);
 
   useEffect(() => {
     return () => {
@@ -526,10 +533,20 @@ export const PlayerOverlay: React.FC<Props> = ({
             {etaStr ? ` · Ends ${etaStr}` : ""}
           </div>
 
-          <button className="nav-btn" title="Picture-in-Picture" onClick={() => mpvApi.togglePip()}>
+          <button
+            className="nav-btn"
+            data-tooltip="Picture-in-Picture"
+            aria-label="Picture-in-Picture"
+            onClick={() => mpvApi.togglePip()}
+          >
             <PictureInPicture2 size={18} />
           </button>
-          <button className="nav-btn" title="Fullscreen (F)" onClick={onToggleFullscreen}>
+          <button
+            className="nav-btn"
+            data-tooltip="Fullscreen (F)"
+            aria-label="Fullscreen (F)"
+            onClick={onToggleFullscreen}
+          >
             {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
           </button>
         </div>

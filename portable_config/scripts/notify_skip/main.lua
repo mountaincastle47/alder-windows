@@ -250,6 +250,9 @@ local function inject_introdb_virtual_chapters()
 
     -- Sync native MPV chapters with IntroDB segments
     sync_native_chapters_from_introdb(segments)
+    if config.opts.auto_skip then
+        skip_executor.check_auto_skip()
+    end
 end
 
 -- Fetch IntroDB segments asynchronously via Python subprocess (no CORS restrictions).
@@ -326,6 +329,10 @@ local function check_skippable_chapter_notifications(time)
     active_skippable_chapter_key = new_key
 
     if active then
+        if config.opts.auto_skip and (active.category == "opening" or active.category == "recap") and skip_executor.check_auto_skip() then
+            notification.hide_skip_overlay()
+            return
+        end
         local display = virtual_category_names[active.category] or
             active.category:gsub("^%l", string.upper)
         mp.msg.info(string.format("Skippable chapter notification: Skip %s", display))

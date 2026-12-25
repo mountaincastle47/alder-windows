@@ -231,7 +231,7 @@ pub fn prepare_subtitle_file(path: String, lang: Option<String>) -> Result<Strin
         .map_err(|e| format!("Failed to create subtitle temp dir: {e}"))?;
 
     let mut hasher = DefaultHasher::new();
-    "v2".hash(&mut hasher);
+    "v3".hash(&mut hasher);
     path.hash(&mut hasher);
     bytes.len().hash(&mut hasher);
     lang.hash(&mut hasher);
@@ -256,19 +256,25 @@ pub fn prepare_subtitle_file(path: String, lang: Option<String>) -> Result<Strin
     }
 
     // For local .srt/.vtt/.ass/.ssa files: if not already clean strict UTF-8 (or unpacked from archive),
-    // decode via charset detector and save as clean UTF-8 so mpv never garbles legacy encodings.
+    // decode via charset detector and sanitize SRT/VTT glued timestamps so mpv never shows raw timestamps.
     let was_unpacked = bytes.len() != raw_bytes.len();
     let decoded = decode_text_bytes_lang(&bytes, lang.as_deref());
-    let already_utf8 = !was_unpacked
+    let is_srt_or_vtt = ext == "srt" || ext == "vtt";
+    let final_text = if is_srt_or_vtt {
+        sanitize_srt_vtt_text(&decoded, ext == "vtt")
+    } else {
+        decoded.clone()
+    };
+    let already_clean = !was_unpacked
         && std::str::from_utf8(&bytes)
-            .map(|s| s == decoded)
+            .map(|s| s == final_text)
             .unwrap_or(false);
-    if already_utf8 {
+    if already_clean {
         return Ok(path);
     }
     let out_ext = if ext.is_empty() { "srt" } else { ext.as_str() };
     let out_path = out_dir.join(format!("{stem}_{:x}.{out_ext}", hasher.finish()));
-    std::fs::write(&out_path, decoded.as_bytes())
+    std::fs::write(&out_path, final_text.as_bytes())
         .map_err(|e| format!("Failed to write UTF-8 subtitle: {e}"))?;
     Ok(out_path.to_string_lossy().into_owned())
 }
@@ -413,6 +419,121 @@ fn format_vtt_time(ms: u64) -> String {
     let seconds = (ms % 60_000) / 1_000;
     let millis = ms % 1_000;
     format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
+}
+
+/// Find an inline timestamp-arrow-timestamp range inside a line (e.g. `00:39:09,664 --> 00:39:13,133`
+/// or malformed `42:00.1 >>> 42:02.1`). Returns `(start_byte, end_byte, start_ms, end_ms)`.
+fn find_inline_cue_timing(line: &str) -> Option<(usize, usize, u64, u64)> {
+    const ARROWS: &[&str] = &["--->", "-->", ">>>", "->", "=>"];
+    let mut search_from = 0usize;
+    while search_from < line.len() {
+        let mut best_arrow: Option<(usize, &str)> = None;
+        for &arr in ARROWS {
+            if let Some(rel) = line[search_from..].find(arr) {
+                let pos = search_from + rel;
+                if best_arrow.map(|(bp, bl)| pos < bp || (pos == bp && arr.len() > bl.len())).unwrap_or(true) {
+                    best_arrow = Some((pos, arr));
+                }
+            }
+        }
+        let Some((arrow_pos, arrow)) = best_arrow else {
+            break;
+        };
+        let arrow_end = arrow_pos + arrow.len();
+
+        // Walk backward across optional whitespace + timestamp chars `[0-9:,.]`
+        let left_trim_end = line[..arrow_pos].trim_end().len();
+        let left_start = line[..left_trim_end]
+            .rfind(|c: char| !(c.is_ascii_digit() || c == ':' || c == ',' || c == '.'))
+            .map(|i| i + line[i..].chars().next().unwrap().len_utf8())
+            .unwrap_or(0);
+        let left_ts = &line[left_start..left_trim_end];
+
+        // Walk forward across optional whitespace + timestamp chars `[0-9:,.]`
+        let right_ws = line[arrow_end..].len() - line[arrow_end..].trim_start().len();
+        let right_start = arrow_end + right_ws;
+        let right_end = line[right_start..]
+            .find(|c: char| !(c.is_ascii_digit() || c == ':' || c == ',' || c == '.'))
+            .map(|i| right_start + i)
+            .unwrap_or(line.len());
+        let right_ts = &line[right_start..right_end];
+
+        if let (Some(s_ms), Some(e_ms)) = (
+            parse_srt_timestamp_ms(left_ts),
+            parse_srt_timestamp_ms(right_ts),
+        ) {
+            return Some((left_start, right_end, s_ms, e_ms.max(s_ms)));
+        }
+        search_from = arrow_end;
+    }
+    None
+}
+
+/// Sanitize SRT/VTT subtitles:
+/// - Normalize `\r\n`/`\r` line endings.
+/// - Split glued inline timestamps (e.g. `묻지도 마십쇼00:39:09,664 --> 00:39:13,133기다려봐`) into separate cues.
+/// - Normalize malformed arrows (`>>>`, `--->`, `->`, `=>`) to ` --> `.
+/// - Ensure a blank line separates adjacent cue blocks so mpv never prints timestamps as dialogue.
+pub fn sanitize_srt_vtt_text(text: &str, is_vtt: bool) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let fmt = if is_vtt { format_vtt_time } else { format_srt_time };
+    let mut out_lines: Vec<String> = Vec::new();
+
+    for raw_line in normalized.lines() {
+        let mut rest = raw_line;
+        let mut iterations = 0usize;
+        while let Some((ts_start, ts_end, s_ms, e_ms)) = find_inline_cue_timing(rest) {
+            iterations += 1;
+            if iterations > 16 {
+                break;
+            }
+            let prefix = rest[..ts_start].trim();
+            let timing_line = format!("{} --> {}", fmt(s_ms), fmt(e_ms));
+
+            if !prefix.is_empty() {
+                out_lines.push(prefix.to_string());
+                out_lines.push(String::new());
+            } else {
+                // Ensure blank line before a new cue block if previous line wasn't blank or an index number
+                if let Some(prev) = out_lines.last() {
+                    let prev_trim = prev.trim();
+                    let prev_is_index = !prev_trim.is_empty() && prev_trim.chars().all(|c| c.is_ascii_digit());
+                    if !prev_trim.is_empty() && !prev_is_index {
+                        out_lines.push(String::new());
+                    }
+                }
+            }
+
+            let after = rest[ts_end..].trim_start();
+            // If `after` contains another inline cue, push this timing line and keep processing `after`
+            if find_inline_cue_timing(after).is_some() {
+                out_lines.push(timing_line);
+                rest = after;
+                continue;
+            }
+
+            // If this was a standalone timing line (empty prefix), keep VTT settings on the same line
+            if prefix.is_empty() && is_vtt && !after.is_empty() && (after.contains(':') || after.contains('%')) && !after.chars().any(|c| c as u32 > 127) {
+                out_lines.push(format!("{timing_line} {after}"));
+            } else {
+                out_lines.push(timing_line);
+                if !after.is_empty() {
+                    out_lines.push(after.to_string());
+                }
+            }
+            rest = "";
+            break;
+        }
+        if !rest.is_empty() || raw_line.trim().is_empty() {
+            out_lines.push(rest.to_string());
+        }
+    }
+
+    let mut out = out_lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 fn inspect_and_maybe_rescale_srt_vtt(
@@ -862,8 +983,9 @@ pub fn verify_and_resync_subtitle_bytes_lang(
 
     let is_vtt = trimmed.starts_with("WEBVTT");
     let ext = if is_vtt { "vtt" } else { "srt" };
+    let sanitized = sanitize_srt_vtt_text(&text, is_vtt);
     let (final_text, count, note) = inspect_and_maybe_rescale_srt_vtt(
-        &text,
+        &sanitized,
         is_vtt,
         video_duration_sec,
         video_fps,
@@ -974,7 +1096,7 @@ pub async fn fetch_and_verify_subtitle(
         .map_err(|e| format!("Failed to create subtitle temp dir: {e}"))?;
 
     let mut hasher = DefaultHasher::new();
-    "v2".hash(&mut hasher);
+    "v3".hash(&mut hasher);
     url.hash(&mut hasher);
     lang.hash(&mut hasher);
     resync_note.hash(&mut hasher);
@@ -1132,5 +1254,21 @@ Hello<br>World &amp; Friends!
         assert!((scale - 1.0).abs() < 0.005);
         assert!((offset_ms - 48_350).abs() <= 150, "offset was {offset_ms}");
         assert!(auto_sync_srt_against_reference(&synced_srt, &ref_srt).is_none());
+    }
+
+    #[test]
+    fn sanitizes_glued_and_malformed_subtitle_timestamps() {
+        let glued = "476\n00:38:05,766 --> 00:38:08,401\n묻지도 마십쇼00:39:09,664 --> 00:39:13,133기다려봐\n";
+        let fixed = sanitize_srt_vtt_text(glued, false);
+        assert!(fixed.contains("묻지도 마십쇼\n\n00:39:09,664 --> 00:39:13,133\n기다려봐"));
+
+        let bad_arrow = "1\n42:00.1 >>> 42:02.1\nHello world\n";
+        let fixed_arrow = sanitize_srt_vtt_text(bad_arrow, false);
+        assert!(fixed_arrow.contains("00:42:00,100 --> 00:42:02,100\nHello world"));
+        assert!(!fixed_arrow.contains(">>>"));
+
+        let missing_blank = "1\n00:00:01,000 --> 00:00:02,000\nFirst line\n00:00:03,000 --> 00:00:04,000\nSecond line\n";
+        let fixed_blank = sanitize_srt_vtt_text(missing_blank, false);
+        assert!(fixed_blank.contains("First line\n\n00:00:03,000 --> 00:00:04,000\nSecond line"));
     }
 }

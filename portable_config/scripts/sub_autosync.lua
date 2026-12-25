@@ -968,7 +968,6 @@ local function start_vad_fallback()
                         set_sub_delay_internal(final_off)
                         local label = string.format("Auto-Sync: %+.2fs (audio)", final_off)
                         set_status(label)
-                        mp.osd_message("Alder " .. label, 3.0)
                         log_info("Audio-VAD locked offset=%+.2fs (n=%d r=%.3f margin=%.3f)", final_off, locked_n, res.r, res.margin)
                     else
                         set_status("Auto-Sync: in sync (audio)")
@@ -1081,7 +1080,6 @@ local function apply_lock_result(res)
             set_sub_delay_internal(offset)
             local label = string.format("Auto-Sync: %+.2fs (locked)", offset)
             set_status(label)
-            mp.osd_message("Alder " .. label, 3.0)
             log_info("Locked subtitle delay=%+.3fs (F1=%.2f, score=%.2f, ratio=%.2f, cues=%d)",
                 offset, res.f1, res.score, res.ratio, res.n_cues)
             if not is_provisional then
@@ -1095,7 +1093,6 @@ local function apply_lock_result(res)
             set_sub_delay_internal(offset)
             local label = string.format("Auto-Sync: %+.2fs (refined)", offset)
             set_status(label)
-            mp.osd_message("Alder " .. label, 2.0)
             log_info("Refined subtitle delay=%+.3fs (prev=%+.3fs, F1=%.2f, cues=%d)",
                 offset, cur, res.f1, res.n_cues)
         end

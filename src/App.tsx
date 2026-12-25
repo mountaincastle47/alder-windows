@@ -53,7 +53,9 @@ import {
   autoOutroWindowMs,
   fetchIntroDbSegments,
   mergeTimelineMarkers,
+  shouldAutoSkipIntro,
   shouldAutoSkipOutro,
+  type IntroSegment,
   type MkvChapter,
 } from "./services/timelineMarkers";
 import type {
@@ -181,7 +183,11 @@ export const App: React.FC = () => {
   const durationRef = useRef(0);
   const eofHandledRef = useRef(false);
   const introDbResolvedRef = useRef(false);
+  const introDbDataRef = useRef<{ segments: IntroSegment[]; outroAtMs: number }>({ segments: [], outroAtMs: 0 });
+  const introAutoSkippedStartsRef = useRef<Set<number>>(new Set());
+  const introAutoFallbackDoneRef = useRef(false);
   const outroAutoSkippedRef = useRef(false);
+  const hasNextEpisodeRef = useRef<boolean | null>(null);
   const stallTimerRef = useRef<number | undefined>(undefined);
   const bufferCountRef = useRef(0);
   const bufferTimestampsRef = useRef<number[]>([]);
@@ -390,15 +396,23 @@ export const App: React.FC = () => {
   }, [activeProfile?.id]);
 
   // Apply profile settings to mpv
-  const applySettingsToMpv = useCallback((s: ProfileSettings, isBinge = false) => {
+  const applySettingsToMpv = useCallback((s: ProfileSettings, isBinge = false, rememberedSubLang?: string | null) => {
     mpvApi.setProperty("alang", s.audioLangs);
-    mpvApi.setProperty("slang", s.subLangs);
+    if (rememberedSubLang === "off") {
+      mpvApi.setProperty("sid", "no");
+    } else if (rememberedSubLang) {
+      const found = findWorldLang(rememberedSubLang);
+      const slangPrefix = found ? `${found.iso3},${found.code}` : rememberedSubLang;
+      mpvApi.setProperty("slang", `${slangPrefix},${s.subLangs}`);
+    } else {
+      mpvApi.setProperty("slang", s.subLangs);
+    }
     mpvApi.setProperty("sub-pos", String(s.subPos ?? 92));
     mpvApi.setProperty("sub-scale", String(s.subScale ?? 1.0));
     mpvApi.setProperty("sub-color", s.subColor || "#FFFFFF");
     desktopApi.writeSmartTrackPrefs(
       s.audioLangs,
-      s.subLangs,
+      rememberedSubLang && rememberedSubLang !== "off" ? `${rememberedSubLang},${s.subLangs}` : s.subLangs,
       s.rejectSubWords,
       (s.audioDubPreference ?? "original") === "original"
     );
@@ -456,7 +470,12 @@ export const App: React.FC = () => {
       durationRef.current = 0;
       eofHandledRef.current = false;
       introDbResolvedRef.current = false;
+      introDbDataRef.current = { segments: [], outroAtMs: 0 };
+      introAutoSkippedStartsRef.current = new Set();
+      introAutoFallbackDoneRef.current = false;
       outroAutoSkippedRef.current = false;
+      hasNextEpisodeRef.current = updated.item.type === "movie" ? false : null;
+      setMarkers([]);
       setPaused(false);
       setSession(updated);
       setTimePos(resumeSecs);
@@ -480,9 +499,51 @@ export const App: React.FC = () => {
         }
       }, FAILOVER_STALL_MS);
 
+      const remSub = activeProfile ? getTitleSubLang(activeProfile.id, updated.item.id) : null;
+      if (activeProfile) {
+        // Apply remembered subtitle language BEFORE loadfile so libmpv never flashes English on next episode
+        if (remSub === "off") {
+          await mpvApi.setProperty("sid", "no");
+        } else if (remSub) {
+          const found = findWorldLang(remSub);
+          const slangPrefix = found ? `${found.iso3},${found.code}` : remSub;
+          await mpvApi.setProperty("slang", `${slangPrefix},${activeProfile.settings.subLangs}`);
+        } else {
+          await mpvApi.setProperty("slang", activeProfile.settings.subLangs);
+        }
+      }
       await mpvApi.load(target.url, resumeSecs, updated.title, target.headers);
       setAddonSubtitles([]);
       setAddonSubsLoading(true);
+
+      // Fetch IntroDB markers for every started stream (both Play and SourcesModal)
+      const parsedMeta = parseVideoId(updated.videoId);
+      fetchIntroDbSegments(updated.item.id, parsedMeta.season, parsedMeta.episode)
+        .then(({ segments, outroAtMs }) => {
+          if (sessionRef.current?.videoId !== updated.videoId) return;
+          introDbDataRef.current = { segments, outroAtMs };
+          setMarkers(mergeTimelineMarkers(mkvChapters, segments, outroAtMs, durationRef.current * 1000));
+          const introSeg = segments.find((s) => /intro|op/i.test(s.label));
+          const recapSeg = segments.find((s) => /recap/i.test(s.label));
+          const outroSeg = segments.find((s) => /outro|ed|credits/i.test(s.label));
+          const payload: Record<string, { start_sec: number; end_sec: number }> = {};
+          if (introSeg) payload.intro = { start_sec: introSeg.startMs / 1000, end_sec: introSeg.endMs / 1000 };
+          if (recapSeg) payload.recap = { start_sec: recapSeg.startMs / 1000, end_sec: recapSeg.endMs / 1000 };
+          if (outroSeg) {
+            payload.outro = { start_sec: outroSeg.startMs / 1000, end_sec: outroSeg.endMs / 1000 };
+          } else if (outroAtMs && durationRef.current > 0) {
+            payload.outro = { start_sec: outroAtMs / 1000, end_sec: Math.max(outroAtMs / 1000 + 5, durationRef.current - 1) };
+          }
+          if (Object.keys(payload).length > 0) {
+            mpvApi.command(["script-message", "introdb-segments", JSON.stringify(payload)]);
+          }
+        })
+        .finally(() => {
+          if (sessionRef.current?.videoId === updated.videoId) {
+            introDbResolvedRef.current = true;
+          }
+        });
+
       const hashTask = Promise.race([
         desktopApi.computeOpenSubtitlesHash(target.url, target.headers).catch(() => null),
         new Promise<null>((res) => window.setTimeout(() => res(null), 4000)),
@@ -509,19 +570,14 @@ export const App: React.FC = () => {
           }
         });
       if (activeProfile) {
-        applySettingsToMpv(activeProfile.settings, Boolean(updated.isBinge));
-        const remSub = getTitleSubLang(activeProfile.id, updated.item.id);
-        if (remSub === "off") {
-          mpvApi.setProperty("sid", "no");
-        } else if (remSub) {
-          const found = findWorldLang(remSub);
-          const slangPrefix = found ? `${found.iso3},${found.code}` : remSub;
-          mpvApi.setProperty("slang", `${slangPrefix},${activeProfile.settings.subLangs}`);
-        }
+        applySettingsToMpv(activeProfile.settings, Boolean(updated.isBinge), remSub);
       }
-      const parsedMeta = parseVideoId(updated.videoId);
       fetchMeta(addons, updated.item.type, updated.item.id)
         .then((meta) => {
+          if (sessionRef.current?.videoId !== updated.videoId) return;
+          if (updated.item.type !== "movie") {
+            hasNextEpisodeRef.current = Boolean(meta?.videos && findNextEpisode(meta.videos, updated.videoId, true));
+          }
           const origLang = inferOriginalLanguage(meta);
           if (origLang && activeProfile && (activeProfile.settings.audioDubPreference ?? "original") === "original") {
             mpvApi.setProperty("alang", `${origLang},${activeProfile.settings.audioLangs}`);
@@ -612,32 +668,6 @@ export const App: React.FC = () => {
         setSourcesModal({ item, videoId: targetId, label: episodeLabel, streams: ranked, loading: false });
         return;
       }
-
-      // Fetch IntroDB markers in parallel
-      const parts = targetId.split(":");
-      const season = parts.length >= 3 ? parseInt(parts[1], 10) : undefined;
-      const episode = parts.length >= 3 ? parseInt(parts[2], 10) : undefined;
-      fetchIntroDbSegments(item.id, season, episode)
-        .then(({ segments, outroAtMs }) => {
-          setMarkers(mergeTimelineMarkers(mkvChapters, segments, outroAtMs, durationRef.current * 1000));
-          const introSeg = segments.find((s) => /intro|op/i.test(s.label));
-          const recapSeg = segments.find((s) => /recap/i.test(s.label));
-          const outroSeg = segments.find((s) => /outro|ed|credits/i.test(s.label));
-          const payload: Record<string, { start_sec: number; end_sec: number }> = {};
-          if (introSeg) payload.intro = { start_sec: introSeg.startMs / 1000, end_sec: introSeg.endMs / 1000 };
-          if (recapSeg) payload.recap = { start_sec: recapSeg.startMs / 1000, end_sec: recapSeg.endMs / 1000 };
-          if (outroSeg) {
-            payload.outro = { start_sec: outroSeg.startMs / 1000, end_sec: outroSeg.endMs / 1000 };
-          } else if (outroAtMs && durationRef.current > 0) {
-            payload.outro = { start_sec: outroAtMs / 1000, end_sec: Math.max(outroAtMs / 1000 + 5, durationRef.current - 1) };
-          }
-          if (Object.keys(payload).length > 0) {
-            mpvApi.command(["script-message", "introdb-segments", JSON.stringify(payload)]);
-          }
-        })
-        .finally(() => {
-          introDbResolvedRef.current = true;
-        });
 
       const newSess: PlaybackSession = {
         item,
@@ -825,9 +855,56 @@ export const App: React.FC = () => {
     await stopPlayback(true);
   }, [addons, persistPlaybackProgress, playItem, stopPlayback]);
 
+  // Re-merge timeline markers when duration or MKV chapters arrive after IntroDB
+  useEffect(() => {
+    if (!session) return;
+    const { segments, outroAtMs } = introDbDataRef.current;
+    if (segments.length === 0 && outroAtMs <= 0 && mkvChapters.length === 0) return;
+    setMarkers(mergeTimelineMarkers(mkvChapters, segments, outroAtMs, duration * 1000));
+  }, [session?.videoId, mkvChapters, duration]);
+
+  // Auto-skip intros/recaps on series (binge or Always, verified or automatic fallback)
+  useEffect(() => {
+    if (!session || !activeProfile || session.item.type === "movie") return;
+    if (duration <= 180) return;
+
+    const introMarkers = markers.filter(
+      (m) => (m.type === "intro" || m.type === "recap") && m.endMs && m.endMs > m.timeMs
+    );
+    const hasVerifiedIntro = introMarkers.length > 0;
+    const decision = shouldAutoSkipIntro({
+      alwaysSkip: activeProfile.settings.autoSkipIntro,
+      bingeSkip: activeProfile.settings.autoSkipBinge !== false,
+      isBinge: Boolean(session.isBinge),
+      mode: activeProfile.settings.autoSkipMode ?? "verified_only",
+      hasVerifiedIntro,
+    });
+
+    if (decision === "verified") {
+      const nowMs = timePos * 1000;
+      const active = introMarkers.find(
+        (m) => m.endMs && nowMs >= m.timeMs && nowMs < m.endMs - 1000 && !introAutoSkippedStartsRef.current.has(m.timeMs)
+      );
+      if (active?.endMs) {
+        introAutoSkippedStartsRef.current.add(active.timeMs);
+        void mpvApi.command(["seek", String(active.endMs / 1000), "absolute"]);
+      }
+    } else if (
+      decision === "auto" &&
+      introDbResolvedRef.current &&
+      !introAutoFallbackDoneRef.current &&
+      timePos >= 3 &&
+      timePos <= 20
+    ) {
+      introAutoFallbackDoneRef.current = true;
+      const targetSec = Math.min(timePos + 85, Math.max(0, duration - 5));
+      void mpvApi.command(["seek", String(targetSec), "absolute"]);
+    }
+  }, [session?.videoId, session?.isBinge, session?.item.type, timePos, duration, markers, activeProfile?.settings]);
+
   // Auto-skip outros/credits on series (Netflix-style binge or Always, verified or automatic window)
   useEffect(() => {
-    if (!session || !activeProfile || session.item.type !== "series") return;
+    if (!session || !activeProfile || session.item.type === "movie") return;
     if (outroAutoSkippedRef.current || eofHandledRef.current || duration <= 180) return;
 
     const credits = markers.find((m) => m.type === "credits" && m.timeMs > 60_000);
@@ -837,7 +914,7 @@ export const App: React.FC = () => {
       isBinge: Boolean(session.isBinge),
       mode: activeProfile.settings.autoSkipOutroMode ?? "verified_only",
       hasVerifiedOutro: Boolean(credits),
-      hasNextEpisode: true,
+      hasNextEpisode: hasNextEpisodeRef.current !== false,
     });
 
     if (decision === "verified" && credits && timePos * 1000 >= credits.timeMs) {
@@ -851,7 +928,7 @@ export const App: React.FC = () => {
       outroAutoSkippedRef.current = true;
       void handleEndOfFile();
     }
-  }, [session?.videoId, session?.isBinge, timePos, duration, markers, activeProfile?.settings, handleEndOfFile]);
+  }, [session?.videoId, session?.isBinge, session?.item.type, timePos, duration, markers, activeProfile?.settings, handleEndOfFile]);
 
   // Subscribe to mpv events & properties
   useEffect(() => {
@@ -1360,6 +1437,7 @@ export const App: React.FC = () => {
 
       {session && (
         <PlayerOverlay
+          videoId={session.videoId}
           title={session.title}
           subtitle={session.subtitle}
           timePos={timePos}
