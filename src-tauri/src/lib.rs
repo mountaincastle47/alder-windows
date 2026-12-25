@@ -1,3 +1,4 @@
+mod charset;
 mod discord_rpc;
 mod mpv_engine;
 mod settings_ini;

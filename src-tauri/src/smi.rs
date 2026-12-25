@@ -1,87 +1,14 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MB_ERR_INVALID_CHARS};
-
-const CP_UTF8_VAL: u32 = 65001;
-const CP_949: u32 = 949;
-
-/// Decode subtitle file bytes trying UTF-8 (with or without BOM), UTF-16 LE/BE,
-/// Windows-949 (Korean CP949 / EUC-KR), system ACP, and Latin-1 fallback.
+/// Decode subtitle bytes (BOM / UTF-8 / UTF-16 / language-hinted legacy code pages). See charset.rs.
+#[allow(dead_code)]
 pub fn decode_text_bytes(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return String::new();
-    }
-
-    // UTF-8 BOM
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(&bytes[3..]).into_owned();
-    }
-
-    // UTF-16 LE BOM
-    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
-        let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        return String::from_utf16_lossy(&u16s);
-    }
-
-    // UTF-16 BE BOM
-    if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() >= 2 {
-        let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-            .collect();
-        return String::from_utf16_lossy(&u16s);
-    }
-
-    // Valid UTF-8 without BOM
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        return s.to_owned();
-    }
-
-    // Try CP949 (Korean ANSI/EUC-KR — most common for .smi files), then system ACP
-    if let Some(decoded) = decode_codepage(bytes, CP_949) {
-        return decoded;
-    }
-    if let Some(decoded) = decode_codepage(bytes, CP_ACP) {
-        return decoded;
-    }
-
-    let _ = CP_UTF8_VAL;
-    bytes.iter().map(|&b| b as char).collect()
+    crate::charset::decode_subtitle_bytes(bytes, None)
 }
 
-fn decode_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
-    if bytes.len() > i32::MAX as usize {
-        return None;
-    }
-    unsafe {
-        let len = MultiByteToWideChar(codepage, MB_ERR_INVALID_CHARS, bytes, None);
-        if len <= 0 {
-            // Retry without MB_ERR_INVALID_CHARS so partial characters still decode
-            let len_lenient = MultiByteToWideChar(codepage, Default::default(), bytes, None);
-            if len_lenient <= 0 {
-                return None;
-            }
-            let mut buf = vec![0u16; len_lenient as usize];
-            let written =
-                MultiByteToWideChar(codepage, Default::default(), bytes, Some(&mut buf));
-            if written <= 0 {
-                return None;
-            }
-            buf.truncate(written as usize);
-            return Some(String::from_utf16_lossy(&buf));
-        }
-        let mut buf = vec![0u16; len as usize];
-        let written = MultiByteToWideChar(codepage, MB_ERR_INVALID_CHARS, bytes, Some(&mut buf));
-        if written <= 0 {
-            return None;
-        }
-        buf.truncate(written as usize);
-        Some(String::from_utf16_lossy(&buf))
-    }
+pub fn decode_text_bytes_lang(bytes: &[u8], lang: Option<&str>) -> String {
+    crate::charset::decode_subtitle_bytes(bytes, lang)
 }
 
 fn strip_tag_block(input: &str, open_tag: &str, close_tag: &str) -> String {
@@ -287,7 +214,7 @@ pub fn convert_smi_to_srt(smi: &str) -> String {
 }
 
 #[tauri::command]
-pub fn prepare_subtitle_file(path: String) -> Result<String, String> {
+pub fn prepare_subtitle_file(path: String, lang: Option<String>) -> Result<String, String> {
     let p = Path::new(&path);
     let ext = p
         .extension()
@@ -295,25 +222,19 @@ pub fn prepare_subtitle_file(path: String) -> Result<String, String> {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
+    let raw_bytes = std::fs::read(p).map_err(|e| format!("Failed to read subtitle file: {e}"))?;
+    let bytes = crate::charset::unpack_subtitle_bytes(&raw_bytes);
     let is_smi = ext == "smi" || ext == "sami";
-    if !is_smi {
-        return Ok(path);
-    }
-
-    let bytes = std::fs::read(p).map_err(|e| format!("Failed to read subtitle file: {e}"))?;
-    let decoded = decode_text_bytes(&bytes);
-    let srt = convert_smi_to_srt(&decoded);
-    if srt.trim().is_empty() {
-        return Err("No subtitle cues found in .smi file".into());
-    }
 
     let out_dir = std::env::temp_dir().join("alder_subs");
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| format!("Failed to create subtitle temp dir: {e}"))?;
 
     let mut hasher = DefaultHasher::new();
+    "v2".hash(&mut hasher);
     path.hash(&mut hasher);
     bytes.len().hash(&mut hasher);
+    lang.hash(&mut hasher);
     let stem = p
         .file_stem()
         .and_then(|s| s.to_str())
@@ -321,10 +242,34 @@ pub fn prepare_subtitle_file(path: String) -> Result<String, String> {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect::<String>();
-    let out_path = out_dir.join(format!("{stem}_{:x}.srt", hasher.finish()));
-    std::fs::write(&out_path, srt.as_bytes())
-        .map_err(|e| format!("Failed to write converted .srt: {e}"))?;
 
+    if is_smi {
+        let decoded = decode_text_bytes_lang(&bytes, lang.as_deref());
+        let srt = convert_smi_to_srt(&decoded);
+        if srt.trim().is_empty() {
+            return Err("No subtitle cues found in .smi file".into());
+        }
+        let out_path = out_dir.join(format!("{stem}_{:x}.srt", hasher.finish()));
+        std::fs::write(&out_path, srt.as_bytes())
+            .map_err(|e| format!("Failed to write converted .srt: {e}"))?;
+        return Ok(out_path.to_string_lossy().into_owned());
+    }
+
+    // For local .srt/.vtt/.ass/.ssa files: if not already clean strict UTF-8 (or unpacked from archive),
+    // decode via charset detector and save as clean UTF-8 so mpv never garbles legacy encodings.
+    let was_unpacked = bytes.len() != raw_bytes.len();
+    let decoded = decode_text_bytes_lang(&bytes, lang.as_deref());
+    let already_utf8 = !was_unpacked
+        && std::str::from_utf8(&bytes)
+            .map(|s| s == decoded)
+            .unwrap_or(false);
+    if already_utf8 {
+        return Ok(path);
+    }
+    let out_ext = if ext.is_empty() { "srt" } else { ext.as_str() };
+    let out_path = out_dir.join(format!("{stem}_{:x}.{out_ext}", hasher.finish()));
+    std::fs::write(&out_path, decoded.as_bytes())
+        .map_err(|e| format!("Failed to write UTF-8 subtitle: {e}"))?;
     Ok(out_path.to_string_lossy().into_owned())
 }
 
@@ -797,6 +742,13 @@ pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Opt
                 best_scale_second = runner_up;
             }
         }
+        // Early-exit when native 1.0x scale already yields a strong, unambiguous match (5x faster)
+        if (scale - 1.0).abs() < 1e-6 && best_f1 >= 0.78 && best_score >= 0.80 {
+            let r1 = best_score / best_scale_second.max(0.05);
+            if r1 >= 1.15 {
+                break;
+            }
+        }
     }
 
     let ratio = best_score / best_scale_second.max(0.05);
@@ -852,16 +804,29 @@ fn apply_scale_and_offset(text: &str, is_vtt: bool, scale: f64, offset_ms: i64) 
     out
 }
 
+#[allow(dead_code)]
 pub fn verify_and_resync_subtitle_bytes(
     bytes: &[u8],
     video_duration_sec: Option<f64>,
     video_fps: Option<f64>,
     sub_fps_milli: Option<u32>,
 ) -> Result<(String, String, usize, Option<String>), String> {
+    verify_and_resync_subtitle_bytes_lang(bytes, video_duration_sec, video_fps, sub_fps_milli, None, None)
+}
+
+pub fn verify_and_resync_subtitle_bytes_lang(
+    bytes: &[u8],
+    video_duration_sec: Option<f64>,
+    video_fps: Option<f64>,
+    sub_fps_milli: Option<u32>,
+    lang: Option<&str>,
+    senc_hint: Option<&str>,
+) -> Result<(String, String, usize, Option<String>), String> {
     if bytes.is_empty() {
         return Err("Empty subtitle response".into());
     }
-    let text = decode_text_bytes(bytes);
+    let unpacked = crate::charset::unpack_subtitle_bytes(bytes);
+    let text = crate::charset::decode_subtitle_bytes_with_hint(&unpacked, lang, senc_hint);
     let trimmed = text.trim_start();
     let head_lower: String = trimmed.chars().take(128).collect::<String>().to_ascii_lowercase();
     if head_lower.starts_with("<!doctype")
@@ -914,6 +879,7 @@ pub async fn fetch_and_verify_subtitle(
     video_fps: Option<f64>,
     sub_fps_milli: Option<u32>,
     reference_url: Option<String>,
+    lang: Option<String>,
 ) -> Result<VerifiedSubtitleResult, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(6))
@@ -921,42 +887,82 @@ pub async fn fetch_and_verify_subtitle(
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("Subtitle download failed: {e}"))?;
+    let (raw_url, senc_hint) = crate::charset::raw_subtitle_url(&url);
 
-    if !resp.status().is_success() {
-        return Err(format!("Subtitle HTTP {}", resp.status()));
-    }
+    let fetch_bytes = |target: &str| {
+        let c = client.clone();
+        let t = target.to_owned();
+        async move {
+            let resp = c
+                .get(&t)
+                .send()
+                .await
+                .map_err(|e| format!("Subtitle download failed: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Subtitle HTTP {}", resp.status()));
+            }
+            resp.bytes()
+                .await
+                .map_err(|e| format!("Failed reading subtitle bytes: {e}"))
+        }
+    };
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed reading subtitle bytes: {e}"))?;
+    // Always prefer untouched raw bytes when URL uses Stremio's broken `subencoding-*` transcoder
+    let (bytes, used_raw) = if raw_url != url {
+        match fetch_bytes(&raw_url).await {
+            Ok(b) => (b, true),
+            Err(_) => (fetch_bytes(&url).await?, false),
+        }
+    } else {
+        (fetch_bytes(&url).await?, true)
+    };
 
-    let (ext, mut normalized, cue_count, mut resync_note) = verify_and_resync_subtitle_bytes(
+    let (ext, mut normalized, cue_count, mut resync_note) = verify_and_resync_subtitle_bytes_lang(
         &bytes,
         video_duration_sec,
         video_fps,
         sub_fps_milli,
+        lang.as_deref(),
+        senc_hint.as_deref(),
     )?;
+
+    if !used_raw && raw_url != url && crate::charset::text_looks_corrupted(&normalized, lang.as_deref()) {
+        if let Ok(raw_bytes) = fetch_bytes(&raw_url).await {
+            if let Ok(res) = verify_and_resync_subtitle_bytes_lang(
+                &raw_bytes,
+                video_duration_sec,
+                video_fps,
+                sub_fps_milli,
+                lang.as_deref(),
+                senc_hint.as_deref(),
+            ) {
+                normalized = res.1;
+                resync_note = res.3;
+            }
+        }
+    }
 
     if (ext == "srt" || ext == "vtt") && resync_note.is_none() {
         if let Some(ref ref_u) = reference_url {
             if ref_u != &url {
-                if let Ok(ref_resp) = client.get(ref_u).send().await {
-                    if ref_resp.status().is_success() {
-                        if let Ok(ref_bytes) = ref_resp.bytes().await {
-                            let ref_text = decode_text_bytes(&ref_bytes);
-                            if let Some((scale, offset_ms, note)) =
-                                auto_sync_srt_against_reference(&normalized, &ref_text)
-                            {
-                                normalized = apply_scale_and_offset(&normalized, ext == "vtt", scale, offset_ms);
-                                resync_note = Some(note);
-                            }
-                        }
+                let (ref_raw, ref_hint) = crate::charset::raw_subtitle_url(ref_u);
+                let ref_bytes_opt = if ref_raw != *ref_u {
+                    fetch_bytes(&ref_raw).await.ok().or(fetch_bytes(ref_u).await.ok())
+                } else {
+                    fetch_bytes(ref_u).await.ok()
+                };
+                if let Some(ref_bytes) = ref_bytes_opt {
+                    let unpacked_ref = crate::charset::unpack_subtitle_bytes(&ref_bytes);
+                    let ref_text = crate::charset::decode_subtitle_bytes_with_hint(
+                        &unpacked_ref,
+                        None,
+                        ref_hint.as_deref(),
+                    );
+                    if let Some((scale, offset_ms, note)) =
+                        auto_sync_srt_against_reference(&normalized, &ref_text)
+                    {
+                        normalized = apply_scale_and_offset(&normalized, ext == "vtt", scale, offset_ms);
+                        resync_note = Some(note);
                     }
                 }
             }
@@ -968,7 +974,9 @@ pub async fn fetch_and_verify_subtitle(
         .map_err(|e| format!("Failed to create subtitle temp dir: {e}"))?;
 
     let mut hasher = DefaultHasher::new();
+    "v2".hash(&mut hasher);
     url.hash(&mut hasher);
+    lang.hash(&mut hasher);
     resync_note.hash(&mut hasher);
     let out_path = out_dir.join(format!("verified_{:x}.{ext}", hasher.finish()));
     std::fs::write(&out_path, normalized.as_bytes())
@@ -1013,6 +1021,8 @@ Hello<br>World &amp; Friends!
         // "안녕" in CP949: 0xBE 0xC8 0xB3 0xE7
         let cp949 = [0xBE, 0xC8, 0xB3, 0xE7];
         assert_eq!(decode_text_bytes(&cp949), "안녕");
+        assert_eq!(decode_text_bytes_lang(&cp949, Some("ko")), "안녕");
+        assert_eq!(decode_text_bytes_lang(&cp949, Some("kor")), "안녕");
     }
 
     #[test]

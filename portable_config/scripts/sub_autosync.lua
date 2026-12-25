@@ -44,12 +44,14 @@ local state = {
     ext_cues = {},            -- sorted array of { s = start_sec, e = end_sec }
     ext_seen_cues = 0,        -- count of external cues observed while embedded anchor has 0
     anchor_sid = nil,
+    anchor_is_bitmap = false,
     tried_anchors = {},       -- set of embedded sids already tried
     anchor_attached_pos = nil,
     obs_cues = {},            -- recent { s = start_sec, e = end_sec } from embedded track
     prev_top = nil,           -- { d = offset, n = cue_count } for consecutive-cue radar consensus
     locks = {},               -- history of high-confidence { t = mid_time, d = delay }
     applied_delay = nil,
+    cached_lock = false,
     provisional_lock = false, -- true if locked on 2 cues and still open to 3-6 cue verification
     drift_slope = 0.0,
     drift_ref_t = nil,
@@ -140,6 +142,24 @@ local function save_cache_entry(key, offset, slope, ref_t)
         if f then
             f:write(encoded)
             f:close()
+        end
+    end
+end
+
+local function delete_cache_entry(key)
+    if not key or key == "" then return end
+    local path = get_cache_file()
+    if not path then return end
+    local tbl = load_cache()
+    if tbl[key] ~= nil then
+        tbl[key] = nil
+        local ok, encoded = pcall(utils.format_json, tbl)
+        if ok and encoded then
+            local f = io.open(path, "wb")
+            if f then
+                f:write(encoded)
+                f:close()
+            end
         end
     end
 end
@@ -617,60 +637,67 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
     local dbs = {}
     for i = 1, n do dbs[i] = vad_samples[i].db end
     table.sort(dbs)
-    local p20 = dbs[math.max(1, math.floor(n * 0.20))]
+    local p25 = dbs[math.max(1, math.floor(n * 0.25))]
     local p85 = dbs[math.max(1, math.floor(n * 0.85))]
-    local dr = p85 - p20
+    local dr = p85 - p25
     if dr < 6.0 then return nil end
-    local thr = math.max(-48.0, p20 + 0.42 * dr)
 
+    -- Continuous 0..1 normalized speech activity envelope (far more resistant to music/LFE than binary)
     local grid_len = math.floor((t1 - t0) / VAD_STEP) + 1
     if grid_len < 120 or grid_len > 450 then return nil end
     local a_raw = {}
-    for g = 1, grid_len do a_raw[g] = 0 end
+    for g = 1, grid_len do a_raw[g] = 0.0 end
     for i = 1, n do
         local g = math.floor((vad_samples[i].t - t0) / VAD_STEP + 0.5) + 1
-        if g >= 1 and g <= grid_len and vad_samples[i].db >= thr then
-            a_raw[g] = 1
+        if g >= 1 and g <= grid_len then
+            local norm = (vad_samples[i].db - p25) / dr
+            if norm < 0.0 then norm = 0.0 elseif norm > 1.0 then norm = 1.0 end
+            if norm > a_raw[g] then a_raw[g] = norm end
         end
     end
 
     local a = {}
     local sum_a = 0.0
-    for g = 1, grid_len do
-        local cnt = 0
-        for d = -1, 1 do
-            local idx = g + d
-            if idx >= 1 and idx <= grid_len and a_raw[idx] == 1 then cnt = cnt + 1 end
-        end
-        if cnt >= 2 then
-            a[g] = 1
-            sum_a = sum_a + 1.0
-        else
-            a[g] = 0
-        end
-    end
-
-    local frac_a = sum_a / grid_len
-    if frac_a < 0.14 or frac_a > 0.85 then return nil end
-
-    -- Require >= 4 distinct speech bursts spanning >= 10s so silent intros + 1 sentence never false-lock!
+    local sum_a2 = 0.0
+    local active_bins = 0
     local bursts = 0
     local first_sp, last_sp = nil, nil
+    local prev_on = false
     for g = 1, grid_len do
-        if a[g] == 1 then
-            if not first_sp then first_sp = g end
-            last_sp = g
-            if g == 1 or a[g - 1] == 0 then
-                bursts = bursts + 1
+        local acc = 0.0
+        local wsum = 0.0
+        for d = -1, 1 do
+            local idx = g + d
+            if idx >= 1 and idx <= grid_len then
+                local w = (d == 0) and 2.0 or 1.0
+                acc = acc + w * a_raw[idx]
+                wsum = wsum + w
             end
         end
+        local v = acc / wsum
+        a[g] = v
+        sum_a = sum_a + v
+        sum_a2 = sum_a2 + v * v
+        local is_on = v >= 0.42
+        if is_on then
+            active_bins = active_bins + 1
+            if not first_sp then first_sp = g end
+            last_sp = g
+            if not prev_on then bursts = bursts + 1 end
+        end
+        prev_on = is_on
     end
-    if bursts < 4 or not first_sp or not last_sp or ((last_sp - first_sp) * VAD_STEP) < 9.5 then
+
+    local frac_a = active_bins / grid_len
+    if frac_a < 0.14 or frac_a > 0.85 then return nil end
+
+    -- Require >= 5 distinct speech bursts spanning >= 11s so intros/music never false-lock
+    if bursts < 5 or not first_sp or not last_sp or ((last_sp - first_sp) * VAD_STEP) < 11.0 then
         return nil
     end
 
-    local var_a = sum_a - (sum_a * sum_a) / grid_len
-    if var_a < 1.0 then return nil end
+    local var_a = sum_a2 - (sum_a * sum_a) / grid_len
+    if var_a < 0.8 then return nil end
 
     local k_origin = t0 - VAD_MAX_SHIFT
     local pad_steps = math.floor((VAD_MAX_SHIFT * 2.0) / VAD_STEP)
@@ -700,10 +727,10 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         if base < 0 or base + grid_len > k_len then return -1.0 end
         local sum_k = k_pref[base + grid_len] - k_pref[base]
         if sum_k < 8 or sum_k > grid_len - 8 then return -1.0 end
-        local dot = 0
+        local dot = 0.0
         for g = 1, grid_len do
-            if a[g] == 1 and k_grid[base + g] == 1 then
-                dot = dot + 1
+            if k_grid[base + g] == 1 then
+                dot = dot + a[g]
             end
         end
         local cov = dot - (sum_a * sum_k) / grid_len
@@ -795,16 +822,18 @@ local function ensure_drift_timer()
     end)
 end
 
-local function rank_embedded_text_subs(exclude_id)
+local function rank_embedded_subs(exclude_id)
     local tracks = mp.get_property_native("track-list", {})
     local list = {}
     for _, t in ipairs(tracks) do
         if t.type == "sub" and t.id ~= exclude_id and not t.external and not state.tried_anchors[t.id] then
             local codec = (t.codec or ""):lower()
-            if codec == "subrip" or codec == "ass" or codec == "ssa" or codec == "webvtt" or codec == "mov_text" or codec == "srt" then
+            local is_text = codec == "subrip" or codec == "ass" or codec == "ssa" or codec == "webvtt" or codec == "mov_text" or codec == "srt"
+            local is_bitmap = codec == "hdmv_pgs_subtitle" or codec == "dvd_subtitle" or codec == "dvb_subtitle"
+            if is_text or is_bitmap then
                 local title = (t.title or ""):lower()
                 local lang = (t.lang or ""):lower()
-                local score = 0
+                local score = is_text and 100 or 0
                 if t.forced or title:find("forced") or title:find("signs") or title:find("songs") then
                     score = score - 200
                 end
@@ -813,7 +842,7 @@ local function rank_embedded_text_subs(exclude_id)
                 end
                 if title:find("full") then score = score + 30 end
                 if lang == "eng" or lang == "en" then score = score + 50 end
-                list[#list + 1] = { id = t.id, score = score, title = t.title or "", lang = lang }
+                list[#list + 1] = { id = t.id, score = score, title = t.title or "", lang = lang, is_bitmap = is_bitmap }
             end
         end
     end
@@ -825,7 +854,7 @@ local function rank_embedded_text_subs(exclude_id)
 end
 
 local function start_vad_fallback()
-    if state.vad_active or state.vad_locked or state.user_overrode then return end
+    if state.vad_active or state.vad_locked or state.user_overrode or state.cached_lock then return end
     if #state.ext_cues < 10 then return end
     state.vad_active = true
     state.vad_samples = {}
@@ -853,8 +882,23 @@ local function start_vad_fallback()
         end
 
         local meta = mp.get_property_native("af-metadata/aldervad")
-        local rms_str = meta and (meta["lavfi.astats.Overall.RMS_level"] or meta["lavfi.astats.1.RMS_level"])
-        local rms = tonumber(rms_str)
+        local ch_count = mp.get_property_number("audio-params/channel-count", 2) or 2
+        local rms = nil
+        if meta then
+            -- Center-channel dialogue isolation for 5.1 / 7.1 surround tracks
+            local fc = tonumber(meta["lavfi.astats.3.RMS_level"])
+            local fl = tonumber(meta["lavfi.astats.1.RMS_level"])
+            local fr = tonumber(meta["lavfi.astats.2.RMS_level"])
+            if ch_count >= 5 and fc and fl and fr and fc == fc and fl == fl and fr == fr then
+                if fc < -52.0 then
+                    rms = -80.0
+                else
+                    rms = fc - 0.55 * math.max(fl, fr)
+                end
+            else
+                rms = tonumber(meta["lavfi.astats.Overall.RMS_level"] or meta["lavfi.astats.1.RMS_level"])
+            end
+        end
         if not rms or rms ~= rms or rms == -math.huge or rms < -80.0 then
             rms = -80.0
         elseif rms > 0.0 then
@@ -866,22 +910,20 @@ local function start_vad_fallback()
             table.remove(state.vad_samples, 1)
         end
 
-        -- Evaluate every 1.0s once >= 14s collected (nearly 2x faster than 24s!)
+        -- Evaluate every 1.0s once >= 14s collected
         if #state.vad_samples >= VAD_MIN_SAMPLES and (#state.vad_samples % 10 == 0) then
             local res = find_best_offset_from_vad(state.vad_samples, state.ext_cues)
             if res then
                 log_info("Audio-VAD eval n=%d best=%+.2fs r=%.3f second=%.3f margin=%.3f",
                     #state.vad_samples, res.offset, res.r, res.second_r, res.margin)
                 local early = (#state.vad_samples < 200)
-                local strong = early and (res.r >= 0.40 and res.margin >= 0.12)
-                    or (not early and res.r >= 0.30 and res.margin >= 0.09)
+                local strong = early and (res.r >= 0.45 and res.margin >= 0.14)
+                    or (not early and res.r >= 0.34 and res.margin >= 0.11)
                 local confirmed = false
-                local min_r = early and 0.30 or 0.22
-                local min_m = early and 0.08 or 0.05
-                if not strong and res.r >= min_r and res.margin >= min_m then
-                    if state.vad_last_cand and math.abs(state.vad_last_cand.d - res.offset) <= 0.45 then
+                if not strong and res.r >= 0.28 and res.margin >= 0.08 then
+                    if state.vad_last_cand and (pos - state.vad_last_cand.t) >= 1.8 and math.abs(state.vad_last_cand.d - res.offset) <= 0.35 then
                         confirmed = true
-                    else
+                    elseif not state.vad_last_cand or math.abs(state.vad_last_cand.d - res.offset) > 0.35 then
                         state.vad_last_cand = { d = res.offset, t = pos }
                     end
                 end
@@ -901,7 +943,10 @@ local function start_vad_fallback()
                         set_status("Auto-Sync: in sync (audio)")
                         log_info("Audio-VAD confirmed in sync (offset=%+.2fs r=%.3f)", res.offset, res.r)
                     end
-                    save_cache_entry(state.cache_key, final_off, 0.0, pos)
+                    -- Only persist high-confidence VAD locks so weak guesses never poison cache
+                    if res.r >= 0.40 and res.margin >= 0.12 then
+                        save_cache_entry(state.cache_key, final_off, 0.0, pos)
+                    end
                 end
             end
         end
@@ -911,32 +956,33 @@ end
 local function attach_next_anchor()
     if state.user_overrode or not state.ext_sid or #state.ext_cues < 5 then return end
 
-    local ranked = rank_embedded_text_subs(state.ext_sid)
+    local ranked = rank_embedded_subs(state.ext_sid)
     if #ranked == 0 then
         if state.anchor_sid then
             mp.set_property("secondary-sid", "no")
             state.anchor_sid = nil
         end
-        start_vad_fallback()
+        if not state.cached_lock then
+            start_vad_fallback()
+        end
         return
     end
 
     local pick = ranked[1]
     state.anchor_sid = pick.id
+    state.anchor_is_bitmap = pick.is_bitmap
     state.obs_cues = {}
     state.ext_seen_cues = 0
     state.anchor_attached_pos = mp.get_property_number("time-pos", 0) or 0
     mp.set_property("secondary-sub-visibility", "no")
     mp.set_property_number("secondary-sid", pick.id)
-    if state.applied_delay == nil then
-        set_status("Auto-Sync: syncing to embedded track…")
+    if state.applied_delay == nil and not state.cached_lock then
+        set_status(pick.is_bitmap and "Auto-Sync: syncing to embedded PGS…" or "Auto-Sync: syncing to embedded track…")
     end
-    log_info("Attached embedded anchor sid=%d (%s) for ext_sid=%d (%d cues)", pick.id, pick.title, state.ext_sid, #state.ext_cues)
+    log_info("Attached embedded anchor sid=%d (%s, bitmap=%s) for ext_sid=%d (%d cues)", pick.id, pick.title, tostring(pick.is_bitmap), state.ext_sid, #state.ext_cues)
 
     if state.anchor_check_timer then state.anchor_check_timer:kill() end
-    -- Only cycle away quickly if this track is forced/signs; for a full track wait 40s because
-    -- slow movie intros or early external subs naturally show external cues before embedded dialogue begins!
-    local wait_sec = (pick.score < -100) and 12.0 or 40.0
+    local wait_sec = pick.is_bitmap and 15.0 or ((pick.score < -100) and 12.0 or 40.0)
     state.anchor_check_timer = mp.add_timeout(wait_sec, function()
         if state.anchor_sid == pick.id and #state.obs_cues < 2 and not state.user_overrode then
             local cur_pos = mp.get_property_number("time-pos", 0) or 0
@@ -1094,6 +1140,7 @@ local function reset_for_new_track(force_resync)
     state.prev_top = nil
     state.locks = {}
     state.applied_delay = nil
+    state.cached_lock = false
     state.provisional_lock = false
     state.drift_slope = 0.0
     state.drift_ref_t = nil
@@ -1135,15 +1182,17 @@ local function reset_for_new_track(force_resync)
                 ensure_drift_timer()
             end
             state.applied_delay = d
+            state.cached_lock = true
             set_sub_delay_internal(d)
             if math.abs(d) >= MIN_APPLY_OFFSET then
-                set_status(string.format("Auto-Sync: %+.2fs (instant)", d))
+                set_status(string.format("Auto-Sync: %+.2fs (cached)", d))
             else
-                set_status("Auto-Sync: in sync (instant)")
+                set_status("Auto-Sync: in sync (cached)")
             end
             log_info("Restored cached auto-sync delay=%+.3fs slope=%.5f in 0ms", d, slope)
         end
     elseif force_resync then
+        delete_cache_entry(state.cache_key)
         set_sub_delay_internal(0.0)
     end
 
@@ -1209,5 +1258,44 @@ end)
 
 mp.register_script_message("resync", function()
     log_info("Manual resync requested via script-message")
+    if state.cache_key then delete_cache_entry(state.cache_key) end
     reset_for_new_track(true)
+end)
+
+mp.register_script_message("reset", function()
+    log_info("Manual delay reset to 0.0s requested via script-message")
+    state.user_overrode = true
+    state.cached_lock = false
+    stop_timers()
+    if state.anchor_sid then
+        mp.set_property("secondary-sid", "no")
+        state.anchor_sid = nil
+    end
+    if state.cache_key then delete_cache_entry(state.cache_key) end
+    state.applied_delay = 0.0
+    state.drift_slope = 0.0
+    state.drift_ref_t = nil
+    set_sub_delay_internal(0.0)
+    set_status("Delay reset (0.0s)")
+end)
+
+mp.register_script_message("set-manual", function(val_str)
+    local val = tonumber(val_str)
+    if not val or val ~= val then return end
+    if val < -360.0 then val = -360.0 elseif val > 360.0 then val = 360.0 end
+    state.user_overrode = true
+    state.cached_lock = false
+    stop_timers()
+    if state.anchor_sid then
+        mp.set_property("secondary-sid", "no")
+        state.anchor_sid = nil
+    end
+    if math.abs(val) < 0.01 and state.cache_key then
+        delete_cache_entry(state.cache_key)
+    end
+    state.applied_delay = val
+    state.drift_slope = 0.0
+    state.drift_ref_t = nil
+    set_sub_delay_internal(val)
+    set_status(string.format("Manual delay: %+.2fs", val))
 end)

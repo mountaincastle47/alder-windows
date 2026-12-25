@@ -181,16 +181,17 @@ export const desktopApi = {
     if (!isTauri()) return null;
     return invoke<string | null>("pick_subtitle_file");
   },
-  async prepareSubtitleFile(path: string): Promise<string> {
+  async prepareSubtitleFile(path: string, lang?: string): Promise<string> {
     if (!isTauri()) return path;
-    return invoke<string>("prepare_subtitle_file", { path });
+    return invoke<string>("prepare_subtitle_file", { path, lang: lang ?? null });
   },
   async fetchAndVerifySubtitle(
     url: string,
     videoDurationSec?: number,
     videoFps?: number,
     subFpsMilli?: number,
-    referenceUrl?: string
+    referenceUrl?: string,
+    lang?: string
   ): Promise<{ path: string; cue_count: number; resync_note?: string | null }> {
     return invoke("fetch_and_verify_subtitle", {
       url,
@@ -198,6 +199,7 @@ export const desktopApi = {
       videoFps: videoFps ?? null,
       subFpsMilli: subFpsMilli ?? null,
       referenceUrl: referenceUrl ?? null,
+      lang: lang ?? null,
     });
   },
   async computeOpenSubtitlesHash(

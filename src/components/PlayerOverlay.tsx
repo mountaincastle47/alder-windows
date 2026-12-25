@@ -124,9 +124,23 @@ export const PlayerOverlay: React.FC<Props> = ({
   const [drawer, setDrawer] = useState<"none" | "audio" | "video" | "sources">("none");
   const [hoverTime, setHoverTime] = useState<{ x: number; sec: number; marker?: string } | null>(null);
   const [subDelay, setSubDelay] = useState(0);
+  const [editingDelay, setEditingDelay] = useState(false);
+  const [delayDraft, setDelayDraft] = useState("");
   useEffect(() => {
-    setSubDelay(Number(mpvSubDelay.toFixed(2)));
-  }, [mpvSubDelay]);
+    if (!editingDelay) {
+      setSubDelay(Number(mpvSubDelay.toFixed(2)));
+    }
+  }, [mpvSubDelay, editingDelay]);
+  const applyManualDelay = (valSec: number) => {
+    const clamped = Math.max(-360, Math.min(360, Math.round(valSec * 100) / 100));
+    setSubDelay(clamped);
+    mpvApi.command(["script-message-to", "sub_autosync", "set-manual", String(clamped)]);
+  };
+  const resetDelay = () => {
+    setEditingDelay(false);
+    setSubDelay(0);
+    mpvApi.command(["script-message-to", "sub_autosync", "reset"]);
+  };
   const [activeAddonSubUrl, setActiveAddonSubUrl] = useState<string | null>(null);
   const [activeSubLangCode, setActiveSubLangCode] = useState<string | null>(null);
   const [subPickerStatus, setSubPickerStatus] = useState<string>("");
@@ -206,7 +220,8 @@ export const PlayerOverlay: React.FC<Props> = ({
             duration > 0 ? duration : undefined,
             Number.isFinite(videoFps) ? videoFps : undefined,
             candidate.fpsMilli,
-            candidate.matchType?.toLowerCase() === "h" ? undefined : refSub?.url
+            candidate.matchType?.toLowerCase() === "h" ? undefined : refSub?.url,
+            group.code
           );
           // Remove previously added external tracks so we never stack duplicates (--sid=9, --sid=10...)
           const prevExternal = tracks.filter((t) => t.type === "sub" && t.external);
@@ -650,7 +665,8 @@ export const PlayerOverlay: React.FC<Props> = ({
                 const path = await desktopApi.pickSubtitleFile();
                 if (path) {
                   try {
-                    const prepared = await desktopApi.prepareSubtitleFile(path);
+                    const prefLang = parseLangPrefs(settings.subLangs)[0];
+                    const prepared = await desktopApi.prepareSubtitleFile(path, prefLang);
                     await mpvApi.command(["sub-add", prepared, "select"]);
                     setActiveAddonSubUrl(null);
                   } catch (err: any) {
@@ -803,7 +819,8 @@ export const PlayerOverlay: React.FC<Props> = ({
                                 duration > 0 ? duration : undefined,
                                 Number.isFinite(videoFps) ? videoFps : undefined,
                                 sub.fpsMilli,
-                                sub.matchType?.toLowerCase() === "h" ? undefined : refSub?.url
+                                sub.matchType?.toLowerCase() === "h" ? undefined : refSub?.url,
+                                sub.lang
                               );
                               const prevExternal = tracks.filter((t) => t.type === "sub" && t.external);
                               for (const ext of prevExternal) {
@@ -845,48 +862,113 @@ export const PlayerOverlay: React.FC<Props> = ({
             </>
           )}
 
-          <div className="setting-row">
-            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-              <span style={{ fontSize: 13 }}>Subtitle Delay</span>
-              {subAutoSyncStatus && (
-                <span style={{ fontSize: 11, color: "var(--accent, #e8c99b)" }}>
-                  {subAutoSyncStatus}
-                </span>
-              )}
+          <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <span style={{ fontSize: 13 }}>Subtitle Delay</span>
+                {subAutoSyncStatus && (
+                  <span style={{ fontSize: 11, color: "var(--accent, #e8c99b)" }}>
+                    {subAutoSyncStatus}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button
+                  className="btn-secondary"
+                  style={{ padding: "4px 8px", fontSize: 11.5 }}
+                  title="Re-run live subtitle auto-sync"
+                  onClick={() => {
+                    setEditingDelay(false);
+                    setSubDelay(0);
+                    mpvApi.command(["script-message-to", "sub_autosync", "resync"]);
+                  }}
+                >
+                  Auto
+                </button>
+                <button
+                  className="btn-secondary"
+                  style={{
+                    padding: "4px 8px",
+                    fontSize: 11.5,
+                    color: Math.abs(subDelay) >= 0.01 ? "#f3d9b1" : undefined,
+                    borderColor: Math.abs(subDelay) >= 0.01 ? "rgba(243,217,177,0.45)" : undefined,
+                  }}
+                  title="Reset subtitle delay to 0.0s and stop auto-sync"
+                  onClick={resetDelay}
+                >
+                  Reset
+                </button>
+              </div>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
               <button
                 className="btn-secondary"
-                style={{ padding: "4px 8px", fontSize: 11.5 }}
-                title="Re-run live subtitle auto-sync"
-                onClick={() => {
-                  mpvApi.command(["script-message-to", "sub_autosync", "resync"]);
-                }}
-              >
-                Auto
-              </button>
-              <button
-                className="btn-secondary"
-                style={{ padding: "4px 10px" }}
-                onClick={() => {
-                  const next = +(subDelay - 0.5).toFixed(1);
-                  setSubDelay(next);
-                  mpvApi.setProperty("sub-delay", String(next));
-                }}
+                style={{ padding: "4px 8px", fontSize: 12 }}
+                onClick={() => applyManualDelay(subDelay - 0.5)}
               >
                 -0.5s
               </button>
-              <span style={{ fontSize: 12.5, minWidth: 46, textAlign: "center" }}>
-                {subDelay >= 0 ? `+${subDelay}` : subDelay}s
-              </span>
               <button
                 className="btn-secondary"
-                style={{ padding: "4px 10px" }}
-                onClick={() => {
-                  const next = +(subDelay + 0.5).toFixed(1);
-                  setSubDelay(next);
-                  mpvApi.setProperty("sub-delay", String(next));
-                }}
+                style={{ padding: "4px 8px", fontSize: 12 }}
+                onClick={() => applyManualDelay(subDelay - 0.1)}
+              >
+                -0.1s
+              </button>
+              {editingDelay ? (
+                <input
+                  autoFocus
+                  className="input-field"
+                  style={{ width: 78, padding: "4px 6px", fontSize: 12.5, textAlign: "center" }}
+                  value={delayDraft}
+                  placeholder="0.0"
+                  onChange={(e) => setDelayDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      const parsed = parseFloat(delayDraft.replace(",", "."));
+                      if (Number.isFinite(parsed)) applyManualDelay(parsed);
+                      setEditingDelay(false);
+                    } else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      setEditingDelay(false);
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = parseFloat(delayDraft.replace(",", "."));
+                    if (Number.isFinite(parsed)) applyManualDelay(parsed);
+                    setEditingDelay(false);
+                  }}
+                />
+              ) : (
+                <button
+                  className="btn-secondary"
+                  style={{
+                    padding: "4px 8px",
+                    fontSize: 12.5,
+                    minWidth: 72,
+                    textAlign: "center",
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                  title="Click to type exact delay in seconds (e.g. -2.5 or 10.3)"
+                  onClick={() => {
+                    setDelayDraft(subDelay === 0 ? "0" : subDelay.toFixed(2));
+                    setEditingDelay(true);
+                  }}
+                >
+                  {subDelay >= 0 ? `+${subDelay.toFixed(2)}` : subDelay.toFixed(2)}s
+                </button>
+              )}
+              <button
+                className="btn-secondary"
+                style={{ padding: "4px 8px", fontSize: 12 }}
+                onClick={() => applyManualDelay(subDelay + 0.1)}
+              >
+                +0.1s
+              </button>
+              <button
+                className="btn-secondary"
+                style={{ padding: "4px 8px", fontSize: 12 }}
+                onClick={() => applyManualDelay(subDelay + 0.5)}
               >
                 +0.5s
               </button>
