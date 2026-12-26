@@ -24,4 +24,7 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build
+      - name: Ensure placeholder libmpv-2.dll for Tauri build context
+        shell: pwsh
+        run: if (-not (Test-Path libmpv-2.dll)) { New-Item -ItemType File -Path libmpv-2.dll | Out-Null }
       - run: cargo test --manifest-path src-tauri/Cargo.toml --quiet

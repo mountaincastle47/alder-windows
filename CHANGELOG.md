@@ -1,0 +1,26 @@
+# Changelog
+
+Going forward, `alder-windows` ships batched, changelogged releases instead of micro-releases.
+
+## v1.0.43 — Security, CI & Localization Polish
+- Replaced `"csp": null` in `src-tauri/tauri.conf.json` with an explicit Tauri v2 Content Security Policy.
+- Added searchable **Metadata Language** dropdown (`MetadataLanguageDropdown.tsx`) with ~45 BCP-47 locales.
+- Added GitHub Actions CI (`tsc --noEmit`, `vitest`, `vite build`, and `cargo test`).
+- Added `.gitattributes` to mark vendored GLSL shaders cleanly as `linguist-vendored`.
+
+## v1.0.42 — Hero Stability
+- Locked hero brand and description slot heights to eliminate vertical layout jump while hovering catalog cards.
+
+## v1.0.41 — Universal RPDB Poster Ratings
+- Enabled universal RPDB poster rating bars across catalog rows with live settings refresh and strict HTTP fallback.
+
+## v1.0.40 — Continue Watching Deduplication & Removal
+- Collapsed duplicate Continue Watching entries across `tmdb:` and IMDb `tt` aliases and added a Remove action.
+
+## Earlier Milestones (v1.0.0 – v1.0.39)
+- Tauri v2 + Rust + React 19 + embedded `libmpv` (`vo=gpu-next`, `d3d11va`) desktop shell.
+- RTX Video Super Resolution (VSR) toggle with automatic standby/unsupported resolution detection.
+- Anime4K GLSL shaders, optional SVP support, Dialogue Boost, and silent audio/subtitle auto-sync.
+- IntroDB intro/outro skip markers with binge auto-skip and always auto-skip modes.
+- Subtitle vertical positioning, Korean `.smi` / `EUC-KR` / `CP949` support, and multi-language priority selection.
+- Multi-profile support with PIN lock, profile renaming, MDBList/TMDB/RPDB key verification, Discord RPC, PiP, and system tray.
