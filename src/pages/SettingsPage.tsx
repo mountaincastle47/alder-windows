@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { FolderOpen, Trash2 } from "lucide-react";
 import { LanguageDropdown } from "../components/LanguageDropdown";
+import { MetadataLanguageDropdown } from "../components/MetadataLanguageDropdown";
 import { verifyMdblistApiKey, verifyRpdbApiKey, verifyTmdbApiKey } from "../services/metadata";
 import { desktopApi, mpvApi, type DesktopBehaviorSettings, type MpvStatus } from "../services/mpv";
 import { deleteProfile } from "../services/profiles";
@@ -819,13 +820,12 @@ export const SettingsPage: React.FC<Props> = ({
             <div>
               <div style={{ fontWeight: 600 }}>Metadata Language</div>
               <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-                BCP-47 tag (e.g. en-US, ja-JP, es-ES, fr-FR)
+                Language used for TMDB titles, overviews, and cast metadata
               </div>
             </div>
-            <input
-              className="input-field"
+            <MetadataLanguageDropdown
               value={s.metadataLanguage}
-              onChange={(e) => onUpdateSettings({ metadataLanguage: e.target.value })}
+              onChange={(tag) => onUpdateSettings({ metadataLanguage: tag })}
             />
           </div>
         </div>

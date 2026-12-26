@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { TtlCache } from "./cache";
 import { compareSemver } from "./updater";
+import { findMetadataLanguage, formatMetadataLanguageLabel } from "./languages";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
 import { autoOutroWindowMs, findActiveSkippableMarker, mergeTimelineMarkers, shouldAutoSkipIntro, shouldAutoSkipOutro } from "./timelineMarkers";
 import {
@@ -850,5 +851,15 @@ describe("Universal RPDB Poster Ratings", () => {
     );
     expect(clean.src).toBe("https://images.metahub.space/poster/medium/tt33764258/img");
     expect(clean.fallback).toBe("https://api.ratingposterdb.com/t0-free-rpdb/imdb/poster-default/tt33764258.jpg");
+  });
+});
+
+describe("Metadata Language Helpers", () => {
+  it("resolves exact BCP-47 tags, short aliases, and formats readable labels", () => {
+    expect(findMetadataLanguage("ja-JP")?.name).toBe("Japanese");
+    expect(findMetadataLanguage("ko")?.tag).toBe("ko-KR");
+    expect(findMetadataLanguage("fr_FR")?.tag).toBe("fr-FR");
+    expect(formatMetadataLanguageLabel("en-US")).toBe("English (US) (en-US)");
+    expect(formatMetadataLanguageLabel("es-ES")).toBe("Spanish (Spain) (es-ES)");
   });
 });

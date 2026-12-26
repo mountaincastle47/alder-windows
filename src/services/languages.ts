@@ -128,3 +128,73 @@ export function inferOriginalLanguage(
   }
   return null;
 }
+
+export interface MetadataLanguage {
+  tag: string;
+  name: string;
+  aliases: string[];
+}
+
+export const METADATA_LANGUAGES: MetadataLanguage[] = [
+  { tag: "en-US", name: "English (US)", aliases: ["en", "eng", "english", "us", "usa"] },
+  { tag: "en-GB", name: "English (UK)", aliases: ["en-gb", "uk", "british", "english"] },
+  { tag: "ko-KR", name: "Korean", aliases: ["ko", "kor", "korean", "korea"] },
+  { tag: "ja-JP", name: "Japanese", aliases: ["ja", "jpn", "japanese", "japan"] },
+  { tag: "zh-CN", name: "Chinese (Simplified)", aliases: ["zh", "chi", "zho", "chinese", "chs", "simplified", "china"] },
+  { tag: "zh-TW", name: "Chinese (Traditional)", aliases: ["zh-tw", "cht", "zht", "traditional", "taiwan", "hk"] },
+  { tag: "es-ES", name: "Spanish (Spain)", aliases: ["es", "spa", "spanish", "spain"] },
+  { tag: "es-MX", name: "Spanish (Latin America)", aliases: ["es-mx", "es-419", "spanish", "mexico", "latam"] },
+  { tag: "fr-FR", name: "French", aliases: ["fr", "fre", "fra", "french", "france"] },
+  { tag: "de-DE", name: "German", aliases: ["de", "ger", "deu", "german", "germany"] },
+  { tag: "it-IT", name: "Italian", aliases: ["it", "ita", "italian", "italy"] },
+  { tag: "pt-BR", name: "Portuguese (BR)", aliases: ["pt-br", "pob", "portuguese", "brazil"] },
+  { tag: "pt-PT", name: "Portuguese (PT)", aliases: ["pt", "por", "portuguese", "portugal"] },
+  { tag: "ru-RU", name: "Russian", aliases: ["ru", "rus", "russian", "russia"] },
+  { tag: "ar-SA", name: "Arabic", aliases: ["ar", "ara", "arabic"] },
+  { tag: "hi-IN", name: "Hindi", aliases: ["hi", "hin", "hindi", "india"] },
+  { tag: "nl-NL", name: "Dutch", aliases: ["nl", "dut", "nld", "dutch", "netherlands"] },
+  { tag: "sv-SE", name: "Swedish", aliases: ["sv", "swe", "swedish", "sweden"] },
+  { tag: "no-NO", name: "Norwegian", aliases: ["no", "nor", "nob", "norwegian", "norway"] },
+  { tag: "da-DK", name: "Danish", aliases: ["da", "dan", "danish", "denmark"] },
+  { tag: "fi-FI", name: "Finnish", aliases: ["fi", "fin", "finnish", "finland"] },
+  { tag: "pl-PL", name: "Polish", aliases: ["pl", "pol", "polish", "poland"] },
+  { tag: "tr-TR", name: "Turkish", aliases: ["tr", "tur", "turkish", "turkey"] },
+  { tag: "vi-VN", name: "Vietnamese", aliases: ["vi", "vie", "vietnamese", "vietnam"] },
+  { tag: "th-TH", name: "Thai", aliases: ["th", "tha", "thai", "thailand"] },
+  { tag: "id-ID", name: "Indonesian", aliases: ["id", "ind", "indonesian", "indonesia"] },
+  { tag: "uk-UA", name: "Ukrainian", aliases: ["uk", "ukr", "ukrainian", "ukraine"] },
+  { tag: "he-IL", name: "Hebrew", aliases: ["he", "heb", "hebrew", "israel"] },
+  { tag: "el-GR", name: "Greek", aliases: ["el", "gre", "ell", "greek", "greece"] },
+  { tag: "cs-CZ", name: "Czech", aliases: ["cs", "cze", "ces", "czech"] },
+  { tag: "hu-HU", name: "Hungarian", aliases: ["hu", "hun", "hungarian", "hungary"] },
+  { tag: "ro-RO", name: "Romanian", aliases: ["ro", "rum", "ron", "romanian", "romania"] },
+  { tag: "sk-SK", name: "Slovak", aliases: ["sk", "slo", "slk", "slovak"] },
+  { tag: "hr-HR", name: "Croatian", aliases: ["hr", "hrv", "croatian"] },
+  { tag: "sr-RS", name: "Serbian", aliases: ["sr", "srp", "serbian"] },
+  { tag: "bg-BG", name: "Bulgarian", aliases: ["bg", "bul", "bulgarian"] },
+  { tag: "ca-ES", name: "Catalan", aliases: ["ca", "cat", "catalan"] },
+  { tag: "eu-ES", name: "Basque", aliases: ["eu", "baq", "eus", "basque"] },
+  { tag: "gl-ES", name: "Galician", aliases: ["gl", "glg", "galician"] },
+  { tag: "ms-MY", name: "Malay", aliases: ["ms", "may", "msa", "malay"] },
+  { tag: "tl-PH", name: "Tagalog", aliases: ["tl", "tgl", "fil", "tagalog", "filipino"] },
+  { tag: "fa-IR", name: "Persian", aliases: ["fa", "per", "fas", "persian", "iran"] },
+  { tag: "bn-BD", name: "Bengali", aliases: ["bn", "ben", "bengali"] },
+  { tag: "ta-IN", name: "Tamil", aliases: ["ta", "tam", "tamil"] },
+  { tag: "te-IN", name: "Telugu", aliases: ["te", "tel", "telugu"] },
+  { tag: "ur-PK", name: "Urdu", aliases: ["ur", "urd", "urdu"] },
+];
+
+export function findMetadataLanguage(tag: string): MetadataLanguage | undefined {
+  const clean = (tag || "").trim().toLowerCase().replace("_", "-");
+  if (!clean) return METADATA_LANGUAGES[0];
+  return (
+    METADATA_LANGUAGES.find((l) => l.tag.toLowerCase() === clean) ??
+    METADATA_LANGUAGES.find((l) => l.aliases.includes(clean)) ??
+    METADATA_LANGUAGES.find((l) => l.tag.toLowerCase().split("-")[0] === clean.split("-")[0])
+  );
+}
+
+export function formatMetadataLanguageLabel(tag: string): string {
+  const found = findMetadataLanguage(tag);
+  return found ? `${found.name} (${found.tag})` : tag || "English (US) (en-US)";
+}
