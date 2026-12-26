@@ -282,20 +282,37 @@ html.playing-video #root {
   margin-bottom: 10px;
 }
 
+.hero-brand-slot {
+  height: 112px;
+  min-height: 112px;
+  max-height: 112px;
+  display: flex;
+  align-items: flex-end;
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+
 .hero-title {
   font-family: var(--font-serif);
   font-size: clamp(40px, 4.8vw, 68px);
   line-height: 0.98;
-  margin: 0 0 14px;
+  margin: 0;
   font-weight: 400;
   text-shadow: 0 4px 24px rgba(0, 0, 0, 0.7);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .hero-logo {
   max-height: 110px;
   max-width: 420px;
+  width: auto;
+  height: auto;
   object-fit: contain;
-  margin-bottom: 14px;
+  object-position: left bottom;
+  margin-bottom: 0;
   filter: drop-shadow(0 4px 18px rgba(0, 0, 0, 0.65));
 }
 
@@ -320,6 +337,13 @@ html.playing-video #root {
   font-size: 12px;
   font-weight: 600;
   color: var(--text);
+}
+
+.hero-stage .hero-desc {
+  min-height: 67px;
+  max-height: 67px;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
 }
 
 .hero-desc {

@@ -94,11 +94,13 @@ export const HomePage: React.FC<Props> = ({
               <Sparkles size={13} />
               {heading || "Featured Tonight"}
             </div>
-            {currentHero.logo ? (
-              <img className="hero-logo" src={currentHero.logo} alt={currentHero.name} decoding="async" />
-            ) : (
-              <h1 className="hero-title">{currentHero.name}</h1>
-            )}
+            <div className="hero-brand-slot">
+              {currentHero.logo ? (
+                <img className="hero-logo" src={currentHero.logo} alt={currentHero.name} decoding="async" />
+              ) : (
+                <h1 className="hero-title">{currentHero.name}</h1>
+              )}
+            </div>
             <div className="hero-meta">
               {currentHero.releaseInfo && <span>{currentHero.releaseInfo}</span>}
               {currentHero.runtime && <span>· {currentHero.runtime}</span>}
@@ -113,7 +115,7 @@ export const HomePage: React.FC<Props> = ({
                 </span>
               ))}
             </div>
-            {currentHero.description && <p className="hero-desc">{currentHero.description}</p>}
+            <p className="hero-desc">{currentHero.description || "\u00A0"}</p>
             <div className="btn-row">
               <button className="btn-primary" onClick={() => onPlayNow(currentHero)}>
                 <Play size={16} fill="currentColor" />
