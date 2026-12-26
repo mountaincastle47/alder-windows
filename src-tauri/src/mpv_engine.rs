@@ -246,6 +246,8 @@ impl MpvEngine {
         set_opt("resume-playback", "no");
         set_opt("input-default-bindings", "yes");
         set_opt("input-vo-keyboard", "yes");
+        set_opt("osd-level", "0");
+        set_opt("osd-playing-msg", "");
 
         let mut wid_val: i64 = parent_hwnd as i64;
         let c_wid = CString::new("wid").unwrap();
@@ -719,10 +721,10 @@ pub async fn mpv_set_dialogue_boost(
 ) -> Result<(), String> {
     let eng = engine.inner().clone();
     tokio::task::spawn_blocking(move || {
-        let _ = eng.command_string("af remove @dialogue_boost");
+        let _ = eng.command_string("no-osd af remove @dialogue_boost");
         if enabled {
             let filter = build_dialogue_boost_filter(channels.unwrap_or(2));
-            eng.command(&["af", "add", &filter])
+            eng.command(&["no-osd", "af", "add", &filter])
         } else {
             Ok(())
         }
@@ -769,7 +771,7 @@ pub async fn mpv_set_visual_profile(
                 let _ = eng.set_property("gamma", "0");
             }
         }
-        eng.command(&["show-text", &format!("Visual Profile: {}", profile.to_uppercase()), "2000"])
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -782,10 +784,11 @@ pub async fn mpv_set_audio_preset(
 ) -> Result<(), String> {
     let eng = engine.inner().clone();
     tokio::task::spawn_blocking(move || {
-        let _ = eng.command_string("af remove @kai_preset");
+        let _ = eng.command_string("no-osd af remove @kai_preset");
         match preset.as_str() {
             "night" => {
                 let _ = eng.command(&[
+                    "no-osd",
                     "af",
                     "add",
                     "@kai_preset:lavfi=[acompressor=threshold=-20dB:ratio=4:attack=20:release=250]",
@@ -793,6 +796,7 @@ pub async fn mpv_set_audio_preset(
             }
             "cinema" => {
                 let _ = eng.command(&[
+                    "no-osd",
                     "af",
                     "add",
                     "@kai_preset:lavfi=[equalizer=f=60:width_type=o:width=1:g=2]",
@@ -800,7 +804,7 @@ pub async fn mpv_set_audio_preset(
             }
             _ => {}
         }
-        eng.command(&["show-text", &format!("Audio Preset: {}", preset.to_uppercase()), "2000"])
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -813,7 +817,7 @@ pub async fn mpv_set_svp(
 ) -> Result<(), String> {
     let eng = engine.inner().clone();
     tokio::task::spawn_blocking(move || {
-        let _ = eng.command_string("vf remove @SVP");
+        let _ = eng.command_string("no-osd vf remove @SVP");
         if enabled {
             let portable = resolve_portable_config();
             let vpy = portable.join("svp_cinema.vpy");
@@ -821,7 +825,7 @@ pub async fn mpv_set_svp(
                 "@SVP:vapoursynth=\"{}\":buffered-frames=8:concurrent-frames=16",
                 vpy.to_string_lossy().replace('\\', "/")
             );
-            eng.command(&["vf", "add", &filter])
+            eng.command(&["no-osd", "vf", "add", &filter])
         } else {
             Ok(())
         }
@@ -849,5 +853,38 @@ mod tests {
         assert_eq!(build_anime4k_shaders("off"), "");
         assert!(build_anime4k_shaders("fast").contains("Anime4K_Upscale_CNN_x2_M.glsl"));
         assert!(build_anime4k_shaders("hq").contains("Anime4K_Restore_CNN_VL.glsl"));
+    }
+
+    #[test]
+    fn no_unmuted_osd_or_filter_dumps_in_config_and_scripts() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("portable_config");
+        let mpv_conf = std::fs::read_to_string(root.join("mpv.conf")).unwrap();
+        assert!(mpv_conf.contains("osd-level=0"), "mpv.conf must set osd-level=0");
+
+        for rel in [
+            "scripts/sub_autosync.lua",
+            "scripts/profile-manager.lua",
+            "scripts/rtx_vsr.lua",
+            "scripts/svp_cleanup.lua",
+        ] {
+            let content = std::fs::read_to_string(root.join(rel)).unwrap();
+            assert!(!content.contains("mp.osd_message"), "{rel} must not call mp.osd_message");
+            for (idx, line) in content.lines().enumerate() {
+                let t = line.trim();
+                if t.starts_with("--") {
+                    continue;
+                }
+                assert!(
+                    !t.contains("mp.commandv(\"af\"") && !t.contains("mp.commandv(\"vf\""),
+                    "{rel}:{} must prefix af/vf commandv with no-osd: {t}",
+                    idx + 1
+                );
+                assert!(
+                    !t.contains("mp.command(\"af ") && !t.contains("mp.command(\"vf "),
+                    "{rel}:{} must prefix af/vf command with no-osd: {t}",
+                    idx + 1
+                );
+            }
+        }
     }
 }

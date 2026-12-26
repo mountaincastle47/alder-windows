@@ -439,11 +439,11 @@ local function apply_anime_vf(is_legacy, svp_enabled)
     
     local base_name = is_legacy and "BWDIF" or "hqdn3d"
     log("Appending VF Base: " .. base_name)
-    mp.commandv("vf", "append", base_filter)
+    mp.commandv("no-osd", "vf", "append", base_filter)
     
     if svp_enabled then
         log("Appending VF: SVP (Anime)")
-        mp.commandv("vf", "append", VF_FILTERS.svp_anime)
+        mp.commandv("no-osd", "vf", "append", VF_FILTERS.svp_anime)
     end
 end
 
@@ -526,19 +526,16 @@ local function apply_visual_settings(profile_name, icc_enabled, is_hdr_passthrou
         mp.set_property("brightness", 0)
         mp.set_property("saturation", 0)
         mp.set_property("gamma", 0)
-        if show_osd then mp.osd_message("Color Profile: Original (Neutral)") end
     elseif current_visual_profile == "vivid" then
         mp.set_property("contrast", 5)
         mp.set_property("brightness", -4)
         mp.set_property("saturation", 15)
         mp.set_property("gamma", -2)
-        if show_osd then mp.osd_message("Color Profile: Vivid (High Contrast)") end
     else -- "kai" (default)
         mp.set_property("contrast", 2)
         mp.set_property("brightness", -6)
         mp.set_property("saturation", 2)
         mp.set_property("gamma", 2)
-        if show_osd then mp.osd_message("Color Profile: Kai (Cinematic)") end
     end
 end
 
@@ -565,8 +562,8 @@ end)
 -- Helper to apply audio filter non-destructively
 local function apply_audio_current()
     -- 1. Remove existing preset (by label) to avoid stacking or conflicts
-    mp.commandv("af", "remove", "@NIGHT")
-    mp.commandv("af", "remove", "@VOICE")
+    mp.commandv("no-osd", "af", "remove", "@NIGHT")
+    mp.commandv("no-osd", "af", "remove", "@VOICE")
 
     -- 2. Determine target filter based on state
     local target_filter = nil
@@ -585,7 +582,7 @@ local function apply_audio_current()
 
     -- 3. Apply if exists
     if target_filter then
-        mp.commandv("af", "add", target_filter)
+        mp.commandv("no-osd", "af", "add", target_filter)
     end
 
     return osd_name
@@ -602,7 +599,6 @@ mp.register_script_message("cycle-audio-preset", function()
     end
     
     local name = apply_audio_current()
-    mp.osd_message("Audio: " .. name)
     log("[Audio] Cycled to: " .. name)
 end)
 
@@ -755,7 +751,7 @@ function try_execute_profile()
         apply_anime_vf(is_legacy_anime, svp_enabled)
     elseif should_run_global_svp then
         log("Appending VF: Global SVP (Cinema)")
-        mp.commandv("vf", "append", VF_FILTERS.svp_cinema)
+        mp.commandv("no-osd", "vf", "append", VF_FILTERS.svp_cinema)
     end
 
     audio_state.mode = meta.audio_preset or "off"
@@ -764,17 +760,8 @@ function try_execute_profile()
     -- HWDEC & SVP Sync Engine Policy Application
     apply_svp_sync_policy(is_anime or should_run_global_svp)
     
-    -- OSD
-    local show_osd = meta.osd_profile_messages
-    if show_osd == nil then show_osd = true end
-    
-    if show_osd then
-        local osd_msg = "• " .. table.concat(osd_parts, " • ") .. " •"
-        mp.set_property("osd-playing-msg", osd_msg)
-        mp.osd_message(osd_msg, 3)
-    else
-        mp.set_property("osd-playing-msg", "")
-    end
+    -- Keep OSD silent over video playback
+    mp.set_property("osd-playing-msg", "")
     
     log("Profile applied successfully.")
     mp.commandv("script-message-to", "rtx_vsr", "profile-end")

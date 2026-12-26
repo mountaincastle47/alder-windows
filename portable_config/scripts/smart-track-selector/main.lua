@@ -1254,7 +1254,7 @@ perform_save = function()
     if not state.remember_selection then
         log_debug("Skipping save: remember_selection is OFF")
         trace("persistence-skipped", { reason = "remember-selection-off", request = state.pending_save_context })
-        mp.osd_message("Smart Selector: Persistence OFF (Check Settings)", 3)
+        mp.msg.info("Smart Selector: Persistence OFF (Check Settings)")
         state.pending_save = nil
         state.pending_save_timer_id = nil
         state.pending_save_context = nil

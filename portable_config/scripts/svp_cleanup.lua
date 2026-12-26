@@ -47,8 +47,8 @@ mp.add_hook("on_unload", 50, function()
     if has_svp then
         mp.msg.info("SVP Cleanup: SVP detected, forcing synchronous deinit...")
         -- Clear both video and audio filters to ensure a clean state
-        mp.commandv("vf", "clr", "")
-        mp.commandv("af", "clr", "")
+        mp.commandv("no-osd", "vf", "clr", "")
+        mp.commandv("no-osd", "af", "clr", "")
         
         -- Small internal delay to allow the VapourSynth process to release handles
         -- Since this is a hook, mpv will wait here.

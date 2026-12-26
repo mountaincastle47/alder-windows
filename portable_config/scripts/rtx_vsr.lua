@@ -127,7 +127,7 @@ end
 -- Show clean OSD notification without dumping raw filter chains
 local function show_osd_status(enabled)
     local msg = enabled and "RTX VSR Enabled" or "RTX VSR Disabled"
-    mp.osd_message(msg, 2)
+    log(msg)
 end
 
 -- Keep osd-playing-msg badge synchronized on manual toggles
@@ -399,7 +399,7 @@ local function remove_vsr_filter(reason)
     local _, vsr_index = inspect_vf_chain()
     if vsr_index then
         state.internal_vf_op = true
-        mp.commandv("vf", "remove", "@" .. FILTER_LABEL)
+        mp.commandv("no-osd", "vf", "remove", "@" .. FILTER_LABEL)
         state.internal_vf_op = false
         log("Removed @rtx_vsr filter (" .. (reason or "bypassed") .. ")")
     end
@@ -475,12 +475,12 @@ local function engage_vsr_filter(scale_str)
             end
         end
         mp.set_property_native("vf", reordered)
-        mp.commandv("vf", "append", filter_spec)
+        mp.commandv("no-osd", "vf", "append", filter_spec)
     else
         if vsr_index then
-            mp.commandv("vf", "remove", "@" .. FILTER_LABEL)
+            mp.commandv("no-osd", "vf", "remove", "@" .. FILTER_LABEL)
         end
-        mp.commandv("vf", "append", filter_spec)
+        mp.commandv("no-osd", "vf", "append", filter_spec)
     end
     state.internal_vf_op = false
 
@@ -601,7 +601,7 @@ local function toggle_vsr()
             show_osd_status(true)
         else
             sync_playing_msg_badge(false)
-            mp.osd_message("RTX VSR Standby: " .. (state.last_reason or "Not needed for this stream"), 3)
+            log("RTX VSR Standby: " .. (state.last_reason or "Not needed for this stream"))
         end
         log("RTX VSR toggled ON by user (state saved: 1, active=" .. tostring(state.active) .. ")")
     end

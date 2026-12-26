@@ -866,7 +866,7 @@ local function watch_changes()
             end
             local vf_runtime = vf_string(filters_runtime)
             if vf_runtime ~= last_vf_runtime then
-                run("vf set "..vf_string(filters_all, true))
+                run("no-osd vf set "..vf_string(filters_all, true))
                 last_vf_runtime = vf_runtime
             end
         end
