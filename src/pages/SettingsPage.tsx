@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { FolderOpen, Trash2 } from "lucide-react";
 import { LanguageDropdown } from "../components/LanguageDropdown";
-import { verifyMdblistApiKey, verifyTmdbApiKey } from "../services/metadata";
+import { verifyMdblistApiKey, verifyRpdbApiKey, verifyTmdbApiKey } from "../services/metadata";
 import { desktopApi, mpvApi, type DesktopBehaviorSettings, type MpvStatus } from "../services/mpv";
 import { deleteProfile } from "../services/profiles";
 import { checkForUpdate, CURRENT_VERSION, type UpdateCheckResult } from "../services/updater";
@@ -46,10 +46,13 @@ export const SettingsPage: React.FC<Props> = ({
 
   const [tmdbDraft, setTmdbDraft] = useState(profile.settings.tmdbApiKey);
   const [mdblistDraft, setMdblistDraft] = useState(profile.settings.mdblistApiKey);
+  const [rpdbDraft, setRpdbDraft] = useState(profile.settings.rpdbApiKey || "");
   const [tmdbMsg, setTmdbMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [mdblistMsg, setMdblistMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [rpdbMsg, setRpdbMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [verifyingTmdb, setVerifyingTmdb] = useState(false);
   const [verifyingMdblist, setVerifyingMdblist] = useState(false);
+  const [verifyingRpdb, setVerifyingRpdb] = useState(false);
 
   const [nameDraft, setNameDraft] = useState(profile.name);
   const [nameSaved, setNameSaved] = useState(false);
@@ -60,8 +63,9 @@ export const SettingsPage: React.FC<Props> = ({
   useEffect(() => {
     setTmdbDraft(profile.settings.tmdbApiKey);
     setMdblistDraft(profile.settings.mdblistApiKey);
+    setRpdbDraft(profile.settings.rpdbApiKey || "");
     setNameDraft(profile.name);
-  }, [profile.id, profile.name, profile.settings.tmdbApiKey, profile.settings.mdblistApiKey]);
+  }, [profile.id, profile.name, profile.settings.tmdbApiKey, profile.settings.mdblistApiKey, profile.settings.rpdbApiKey]);
 
   useEffect(() => {
     desktopApi.getDesktopSettings().then(setDesktop);
@@ -628,6 +632,69 @@ export const SettingsPage: React.FC<Props> = ({
               <option value="all">All (IMDb, Letterboxd, RT, Trakt, MAL)</option>
               <option value="off">Off (Hide all ratings)</option>
             </select>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Poster Ratings Bar (RPDB)</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Show IMDb, Metacritic, and Rotten Tomatoes badges on every poster
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={s.posterRatings !== false && s.ratingsDisplay !== "off"}
+              disabled={s.ratingsDisplay === "off"}
+              onChange={(e) => onUpdateSettings({ posterRatings: e.target.checked })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>RPDB API Key (Optional)</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Leave blank for free built-in rating posters, or enter your own RPDB key
+              </div>
+              {rpdbMsg && (
+                <div style={{ fontSize: 12, color: rpdbMsg.ok ? "#4ade80" : "#f87171", marginTop: 4 }}>
+                  {rpdbMsg.text}
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                className="input-field"
+                value={rpdbDraft}
+                onChange={(e) => {
+                  setRpdbDraft(e.target.value);
+                  setRpdbMsg(null);
+                }}
+                placeholder="Optional RPDB key (free tier built-in)"
+              />
+              <button
+                className="btn-secondary"
+                disabled={verifyingRpdb}
+                onClick={async () => {
+                  const trimmed = rpdbDraft.trim();
+                  if (!trimmed) {
+                    onUpdateSettings({ rpdbApiKey: "" });
+                    setRpdbMsg({ ok: true, text: "Using free built-in RPDB ratings" });
+                    return;
+                  }
+                  setVerifyingRpdb(true);
+                  const res = await verifyRpdbApiKey(trimmed);
+                  setVerifyingRpdb(false);
+                  if (res.ok) {
+                    onUpdateSettings({ rpdbApiKey: trimmed });
+                    setRpdbMsg({ ok: true, text: "✓ Verified & Saved" });
+                  } else {
+                    setRpdbMsg({ ok: false, text: res.error || "Invalid RPDB API key" });
+                  }
+                }}
+              >
+                {verifyingRpdb ? "Verifying…" : "Verify & Save"}
+              </button>
+            </div>
           </div>
 
           <div className="setting-row">

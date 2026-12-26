@@ -1424,6 +1424,8 @@ export const App: React.FC = () => {
                 }
                 hideHero={activeProfile.settings.heroSource === "off"}
                 hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                posterRatings={activeProfile.settings.posterRatings !== false}
+                rpdbApiKey={activeProfile.settings.rpdbApiKey}
                 continueWatching={continueWatching}
                 rails={rails}
                 loading={loadingCatalogs}
@@ -1436,6 +1438,8 @@ export const App: React.FC = () => {
               <DiscoverPage
                 addons={addons}
                 hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                posterRatings={activeProfile.settings.posterRatings !== false}
+                rpdbApiKey={activeProfile.settings.rpdbApiKey}
                 onOpenDetails={setSelectedItem}
                 onPlayNow={(it) => playItem(it)}
               />
@@ -1454,6 +1458,8 @@ export const App: React.FC = () => {
                 }
                 hideHero={activeProfile.settings.heroSource === "off"}
                 hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                posterRatings={activeProfile.settings.posterRatings !== false}
+                rpdbApiKey={activeProfile.settings.rpdbApiKey}
                 continueWatching={[]}
                 rails={animeRails}
                 loading={loadingCatalogs}
@@ -1485,6 +1491,8 @@ export const App: React.FC = () => {
               <LibraryPage
                 items={libraryItems}
                 hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                posterRatings={activeProfile.settings.posterRatings !== false}
+                rpdbApiKey={activeProfile.settings.rpdbApiKey}
                 onOpenDetails={setSelectedItem}
                 onPlayNow={(it) => playItem(it)}
               />
@@ -1493,6 +1501,8 @@ export const App: React.FC = () => {
                 profileId={activeProfile.id}
                 addons={addons}
                 hideRatings={activeProfile.settings.ratingsDisplay === "off"}
+                posterRatings={activeProfile.settings.posterRatings !== false}
+                rpdbApiKey={activeProfile.settings.rpdbApiKey}
                 state={searchState}
                 onChangeState={setSearchState}
                 onOpenDetails={setSelectedItem}

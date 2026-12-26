@@ -6,6 +6,8 @@ import type { MetaPreview, StremioAddon } from "../services/types";
 interface Props {
   addons: StremioAddon[];
   hideRatings?: boolean;
+  posterRatings?: boolean;
+  rpdbApiKey?: string;
   onOpenDetails: (item: MetaPreview) => void;
   onPlayNow: (item: MetaPreview) => void;
 }
@@ -29,6 +31,8 @@ const DEFAULT_GENRES = [
 export const DiscoverPage: React.FC<Props> = ({
   addons,
   hideRatings,
+  posterRatings,
+  rpdbApiKey,
   onOpenDetails,
   onPlayNow,
 }) => {
@@ -176,6 +180,8 @@ export const DiscoverPage: React.FC<Props> = ({
                 key={`${item.id}-${i}`}
                 item={item}
                 hideRatings={hideRatings}
+                posterRatings={posterRatings}
+                rpdbApiKey={rpdbApiKey}
                 onOpen={onOpenDetails}
                 onPlay={onPlayNow}
               />

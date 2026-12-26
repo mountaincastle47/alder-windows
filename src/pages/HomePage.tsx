@@ -15,6 +15,8 @@ interface Props {
   heroItems?: MetaPreview[];
   hideHero?: boolean;
   hideRatings?: boolean;
+  posterRatings?: boolean;
+  rpdbApiKey?: string;
   continueWatching: MetaPreview[];
   rails: CatalogRail[];
   loading: boolean;
@@ -30,6 +32,8 @@ export const HomePage: React.FC<Props> = ({
   heroItems,
   hideHero,
   hideRatings,
+  posterRatings,
+  rpdbApiKey,
   continueWatching,
   rails,
   loading,
@@ -193,6 +197,8 @@ export const HomePage: React.FC<Props> = ({
                   key={`cw-${item.id}`}
                   item={item}
                   hideRatings={hideRatings}
+                  posterRatings={posterRatings}
+                  rpdbApiKey={rpdbApiKey}
                   onOpen={onOpenDetails}
                   onPlay={onPlayNow}
                   onRemoveContinue={onRemoveContinue}
@@ -213,6 +219,8 @@ export const HomePage: React.FC<Props> = ({
                   key={`${idx}-${item.id}`}
                   item={item}
                   hideRatings={hideRatings}
+                  posterRatings={posterRatings}
+                  rpdbApiKey={rpdbApiKey}
                   onOpen={onOpenDetails}
                   onPlay={onPlayNow}
                 />

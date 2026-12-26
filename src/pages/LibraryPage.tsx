@@ -6,11 +6,13 @@ import type { MetaPreview } from "../services/types";
 interface Props {
   items: MetaPreview[];
   hideRatings?: boolean;
+  posterRatings?: boolean;
+  rpdbApiKey?: string;
   onOpenDetails: (item: MetaPreview) => void;
   onPlayNow: (item: MetaPreview) => void;
 }
 
-export const LibraryPage: React.FC<Props> = ({ items, hideRatings, onOpenDetails, onPlayNow }) => {
+export const LibraryPage: React.FC<Props> = ({ items, hideRatings, posterRatings, rpdbApiKey, onOpenDetails, onPlayNow }) => {
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "movie" | "series">("all");
   const [genreFilter, setGenreFilter] = useState<string>("All");
@@ -142,6 +144,8 @@ export const LibraryPage: React.FC<Props> = ({ items, hideRatings, onOpenDetails
               key={item.id}
               item={item}
               hideRatings={hideRatings}
+              posterRatings={posterRatings}
+              rpdbApiKey={rpdbApiKey}
               onOpen={onOpenDetails}
               onPlay={onPlayNow}
             />

@@ -1,18 +1,33 @@
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Play, Star, X } from "lucide-react";
+import { resolvePosterWithRatings } from "../services/metadata";
 import type { MetaPreview } from "../services/types";
 
 interface Props {
   item: MetaPreview;
   hideRatings?: boolean;
+  posterRatings?: boolean;
+  rpdbApiKey?: string;
   onOpen: (item: MetaPreview) => void;
   onPlay: (item: MetaPreview) => void;
   onRemoveContinue?: (item: MetaPreview) => void;
 }
 
-export const PosterCard: React.FC<Props> = React.memo(({ item, hideRatings, onOpen, onPlay, onRemoveContinue }) => {
+export const PosterCard: React.FC<Props> = React.memo(({ item, hideRatings, posterRatings, rpdbApiKey, onOpen, onPlay, onRemoveContinue }) => {
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
+  const { src: primaryPoster, fallback: fallbackPoster } = resolvePosterWithRatings(item, {
+    enabled: !hideRatings && posterRatings !== false,
+    apiKey: rpdbApiKey,
+  });
+  const [useFallback, setUseFallback] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+  const activePoster = useFallback ? fallbackPoster : primaryPoster;
+
+  useEffect(() => {
+    setUseFallback(false);
+    setImgFailed(false);
+  }, [primaryPoster, fallbackPoster]);
   const progressPct =
     item._progress && item._progress.duration > 0
       ? Math.min(100, Math.round((item._progress.timeOffset / item._progress.duration) * 100))
@@ -43,8 +58,20 @@ export const PosterCard: React.FC<Props> = React.memo(({ item, hideRatings, onOp
       onMouseLeave={() => setHoverPos(null)}
     >
       <div className="poster-img-wrap">
-        {item.poster ? (
-          <img src={item.poster} alt={item.name} loading="lazy" decoding="async" />
+        {activePoster && !imgFailed ? (
+          <img
+            src={activePoster}
+            alt={item.name}
+            loading="lazy"
+            decoding="async"
+            onError={() => {
+              if (!useFallback && fallbackPoster && fallbackPoster !== activePoster) {
+                setUseFallback(true);
+              } else {
+                setImgFailed(true);
+              }
+            }}
+          />
         ) : (
           <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>{item.name}</div>
         )}

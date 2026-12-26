@@ -15,6 +15,8 @@ interface Props {
   profileId: string;
   addons: StremioAddon[];
   hideRatings?: boolean;
+  posterRatings?: boolean;
+  rpdbApiKey?: string;
   state: SearchState;
   onChangeState: (next: SearchState) => void;
   onOpenDetails: (item: MetaPreview) => void;
@@ -25,6 +27,8 @@ export const SearchPage: React.FC<Props> = ({
   profileId,
   addons,
   hideRatings,
+  posterRatings,
+  rpdbApiKey,
   state,
   onChangeState,
   onOpenDetails,
@@ -191,6 +195,8 @@ export const SearchPage: React.FC<Props> = ({
               key={item.id}
               item={item}
               hideRatings={hideRatings}
+              posterRatings={posterRatings}
+              rpdbApiKey={rpdbApiKey}
               onOpen={onOpenDetails}
               onPlay={onPlayNow}
             />

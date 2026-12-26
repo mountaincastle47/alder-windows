@@ -11,6 +11,83 @@ import type {
 const metaCache = new TtlCache<EnrichedMetadata>(30 * 60_000, 250);
 const animeScheduleCache = new TtlCache<MetaPreview[]>(15 * 60_000, 10);
 
+export const DEFAULT_RPDB_KEY = "t0-free-rpdb";
+
+export async function verifyRpdbApiKey(
+  apiKey: string
+): Promise<{ ok: boolean; error?: string }> {
+  const key = apiKey.trim();
+  if (!key) return { ok: true };
+  try {
+    const res = await nativeFetch(
+      `https://api.ratingposterdb.com/${encodeURIComponent(key)}/isValid`,
+      { timeoutMs: 6000 }
+    );
+    if (res.status === 200) {
+      try {
+        const parsed = JSON.parse(res.body);
+        if (parsed && parsed.valid === false) {
+          return { ok: false, error: "Invalid RPDB API key" };
+        }
+      } catch {
+        // treat 200 as valid
+      }
+      return { ok: true };
+    }
+    return { ok: false, error: `Invalid RPDB API key (HTTP ${res.status})` };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Could not reach RPDB to verify key" };
+  }
+}
+
+export function resolvePosterWithRatings(
+  item: {
+    id: string;
+    imdb_id?: string;
+    type?: string;
+    poster?: string;
+    _progress?: { videoId?: string };
+  },
+  opts: { enabled: boolean; apiKey?: string }
+): { src?: string; fallback?: string } {
+  const rawPoster = item.poster?.trim() || undefined;
+  const videoBase = item._progress?.videoId?.split(":")[0];
+  const imdbCandidate = [item.imdb_id, item.id, videoBase].find(
+    (c): c is string => typeof c === "string" && /^tt\d+$/i.test(c.trim())
+  )?.trim().toLowerCase();
+  const cleanMetaHub = imdbCandidate
+    ? `https://images.metahub.space/poster/medium/${imdbCandidate}/img`
+    : undefined;
+  const rawIsRpdb = Boolean(rawPoster && rawPoster.includes("api.ratingposterdb.com"));
+
+  if (!opts.enabled) {
+    if (rawIsRpdb && cleanMetaHub) {
+      return { src: cleanMetaHub, fallback: rawPoster };
+    }
+    return { src: rawPoster };
+  }
+
+  const customKey = opts.apiKey?.trim() || "";
+  const effectiveKey = customKey || DEFAULT_RPDB_KEY;
+  if (rawIsRpdb && !customKey) {
+    return { src: rawPoster, fallback: cleanMetaHub };
+  }
+
+  if (imdbCandidate) {
+    const rpdb = `https://api.ratingposterdb.com/${encodeURIComponent(effectiveKey)}/imdb/poster-default/${imdbCandidate}.jpg`;
+    return { src: rpdb, fallback: rawPoster || cleanMetaHub };
+  }
+
+  const tmdbMatch = item.id.trim().match(/^tmdb:(\d+)$/i);
+  if (tmdbMatch) {
+    const media = (item.type || "movie").toLowerCase() === "series" ? "series" : "movie";
+    const rpdb = `https://api.ratingposterdb.com/${encodeURIComponent(effectiveKey)}/tmdb/poster-default/${media}-${tmdbMatch[1]}.jpg`;
+    return { src: rpdb, fallback: rawPoster };
+  }
+
+  return { src: rawPoster };
+}
+
 export async function verifyTmdbApiKey(
   apiKey: string
 ): Promise<{ ok: boolean; error?: string }> {

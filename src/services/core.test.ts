@@ -3,7 +3,13 @@ import { TtlCache } from "./cache";
 import { compareSemver } from "./updater";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
 import { autoOutroWindowMs, findActiveSkippableMarker, mergeTimelineMarkers, shouldAutoSkipIntro, shouldAutoSkipOutro } from "./timelineMarkers";
-import { filterShownRatings, parseLetterboxdFromMdblist, parseMdblistRatings } from "./metadata";
+import {
+  DEFAULT_RPDB_KEY,
+  filterShownRatings,
+  parseLetterboxdFromMdblist,
+  parseMdblistRatings,
+  resolvePosterWithRatings,
+} from "./metadata";
 import {
   addonSupportsResource,
   buildEffectiveSubtitleAddons,
@@ -813,5 +819,36 @@ describe("Continue Watching Deduplication & Removal", () => {
     );
     expect(upgraded.id).toBe("tt33764258");
     expect(upgraded.imdb_id).toBe("tt33764258");
+  });
+});
+
+describe("Universal RPDB Poster Ratings", () => {
+  it("rewrites IMDb and TMDB posters to RPDB with clean fallback when enabled", () => {
+    const imdb = resolvePosterWithRatings(
+      { id: "tt1160419", type: "movie", poster: "https://images.metahub.space/poster/medium/tt1160419/img" },
+      { enabled: true }
+    );
+    expect(imdb.src).toBe(`https://api.ratingposterdb.com/${DEFAULT_RPDB_KEY}/imdb/poster-default/tt1160419.jpg`);
+    expect(imdb.fallback).toBe("https://images.metahub.space/poster/medium/tt1160419/img");
+
+    const tmdbSeries = resolvePosterWithRatings(
+      { id: "tmdb:63247", type: "series", poster: "https://image.tmdb.org/t/p/w500/abc.jpg" },
+      { enabled: true, apiKey: "custom-key" }
+    );
+    expect(tmdbSeries.src).toBe("https://api.ratingposterdb.com/custom-key/tmdb/poster-default/series-63247.jpg");
+    expect(tmdbSeries.fallback).toBe("https://image.tmdb.org/t/p/w500/abc.jpg");
+  });
+
+  it("strips existing RPDB poster URLs to clean MetaHub posters when disabled", () => {
+    const clean = resolvePosterWithRatings(
+      {
+        id: "tt33764258",
+        type: "movie",
+        poster: "https://api.ratingposterdb.com/t0-free-rpdb/imdb/poster-default/tt33764258.jpg",
+      },
+      { enabled: false }
+    );
+    expect(clean.src).toBe("https://images.metahub.space/poster/medium/tt33764258/img");
+    expect(clean.fallback).toBe("https://api.ratingposterdb.com/t0-free-rpdb/imdb/poster-default/tt33764258.jpg");
   });
 });

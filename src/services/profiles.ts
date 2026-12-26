@@ -30,6 +30,8 @@ export function defaultSettings(): ProfileSettings {
     oledMode: false,
     autoHideNav: false,
     ratingsDisplay: "both",
+    posterRatings: true,
+    rpdbApiKey: "",
     tmdbApiKey: "",
     mdblistApiKey: "",
     metadataLanguage: "en-US",

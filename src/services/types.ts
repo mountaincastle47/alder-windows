@@ -21,6 +21,8 @@ export interface ProfileSettings {
   oledMode: boolean;
   autoHideNav: boolean;
   ratingsDisplay: RatingsDisplay;
+  posterRatings?: boolean;
+  rpdbApiKey?: string;
   tmdbApiKey: string;
   mdblistApiKey: string;
   metadataLanguage: string;
