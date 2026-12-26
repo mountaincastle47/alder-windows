@@ -21,6 +21,7 @@ interface Props {
   onOpenDetails: (item: MetaPreview) => void;
   onPlayNow: (item: MetaPreview) => void;
   onShowSources: (item: MetaPreview) => void;
+  onRemoveContinue?: (item: MetaPreview) => void;
 }
 
 export const HomePage: React.FC<Props> = ({
@@ -35,6 +36,7 @@ export const HomePage: React.FC<Props> = ({
   onOpenDetails,
   onPlayNow,
   onShowSources,
+  onRemoveContinue,
 }) => {
   const slides = hideHero ? [] : heroItems && heroItems.length > 0 ? heroItems : hero ? [hero] : [];
   const [slideIdx, setSlideIdx] = useState(0);
@@ -193,6 +195,7 @@ export const HomePage: React.FC<Props> = ({
                   hideRatings={hideRatings}
                   onOpen={onOpenDetails}
                   onPlay={onPlayNow}
+                  onRemoveContinue={onRemoveContinue}
                 />
               ))}
             </div>

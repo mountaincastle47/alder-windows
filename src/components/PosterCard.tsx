@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Play, Star } from "lucide-react";
+import { Play, Star, X } from "lucide-react";
 import type { MetaPreview } from "../services/types";
 
 interface Props {
@@ -8,9 +8,10 @@ interface Props {
   hideRatings?: boolean;
   onOpen: (item: MetaPreview) => void;
   onPlay: (item: MetaPreview) => void;
+  onRemoveContinue?: (item: MetaPreview) => void;
 }
 
-export const PosterCard: React.FC<Props> = React.memo(({ item, hideRatings, onOpen, onPlay }) => {
+export const PosterCard: React.FC<Props> = React.memo(({ item, hideRatings, onOpen, onPlay, onRemoveContinue }) => {
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const progressPct =
     item._progress && item._progress.duration > 0
@@ -46,6 +47,20 @@ export const PosterCard: React.FC<Props> = React.memo(({ item, hideRatings, onOp
           <img src={item.poster} alt={item.name} loading="lazy" decoding="async" />
         ) : (
           <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>{item.name}</div>
+        )}
+        {onRemoveContinue && (
+          <button
+            type="button"
+            className="poster-remove-btn"
+            aria-label="Remove from Continue Watching"
+            data-tooltip="Remove from Continue Watching"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemoveContinue(item);
+            }}
+          >
+            <X size={14} />
+          </button>
         )}
         <button
           className="poster-play-badge"

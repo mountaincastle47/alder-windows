@@ -29,19 +29,25 @@ import {
 import {
   buildStremioLibraryPutItem,
   computeSafeResumeSecs,
+  dedupeContinueWatching,
   DEFAULT_CINEMETA_ADDON,
+  extractImdbId,
   fetchAddonManifest,
   fetchCatalog,
   fetchMeta,
   fetchStreams,
   fetchSubtitles,
+  findMatchingRawLibraryItems,
   findNextEpisode,
   getAddons,
   getLibrary,
   isNextEpisodePendingRaw,
+  isSameLibraryTitle,
   normalizeLibraryTimeSec,
   parseVideoId,
+  resolveLibraryTargetId,
   saveLibraryItem,
+  saveLibraryItems,
 } from "./services/stremio";
 import {
   FAILOVER_MAX_TRIES,
@@ -247,6 +253,7 @@ export const App: React.FC = () => {
             const pendingNext = isNextEpisodePendingRaw(x);
             return {
               id: x._id,
+              imdb_id: extractImdbId(x._id, x.imdb_id, x.state?.video_id),
               type: x.type || "movie",
               name: x.name,
               poster: x.poster,
@@ -277,19 +284,27 @@ export const App: React.FC = () => {
             .filter((x) => !x.removed && x._id && x.name)
             .map(toPreview);
 
-          const cwList = libRaw
-            .filter((x) => x.type !== "other" && (!x.removed || x.temp) && x._id && x.name)
-            .sort((a, b) =>
-              String(b.state?.lastWatched || "").localeCompare(String(a.state?.lastWatched || ""))
-            )
-            .map(toPreview)
-            .filter(
-              (m) =>
-                m._progress &&
-                (m._progress.nextEpisodePending ||
-                  (m._progress.duration > 0 &&
-                    m._progress.timeOffset / m._progress.duration < 0.9))
-            );
+          const cwList = dedupeContinueWatching(
+            libRaw
+              .filter((x) => x.type !== "other" && (!x.removed || x.temp) && x._id && x.name)
+              .sort((a, b) => {
+                const cmp = String(b.state?.lastWatched || "").localeCompare(
+                  String(a.state?.lastWatched || "")
+                );
+                if (cmp !== 0) return cmp;
+                const aImdb = /^tt\d+$/i.test(String(a._id || "")) ? 1 : 0;
+                const bImdb = /^tt\d+$/i.test(String(b._id || "")) ? 1 : 0;
+                return bImdb - aImdb;
+              })
+              .map(toPreview)
+              .filter(
+                (m) =>
+                  m._progress &&
+                  (m._progress.nextEpisodePending ||
+                    (m._progress.duration > 0 &&
+                      m._progress.timeOffset / m._progress.duration < 0.9))
+              )
+          );
 
           if (!cancelled) {
             setLibraryItems(myLibrary);
@@ -302,10 +317,13 @@ export const App: React.FC = () => {
           if (!cancelled) {
             setLibraryItems(guestItems);
             setContinueWatching(
-              guestItems.filter(
-                (m) =>
-                  m._progress &&
-                  m._progress.timeOffset / m._progress.duration < 0.92
+              dedupeContinueWatching(
+                guestItems.filter(
+                  (m) =>
+                    m._progress &&
+                    m._progress.duration > 0 &&
+                    m._progress.timeOffset / m._progress.duration < 0.92
+                )
               )
             );
           }
@@ -762,14 +780,17 @@ export const App: React.FC = () => {
           season: parsed.season,
           episode: parsed.episode,
         };
+    const targetId = resolveLibraryTargetId(rawLibraryMapRef.current, cur.item, cur.videoId);
     const updatedItem: MetaPreview = {
       ...cur.item,
+      id: targetId,
+      imdb_id: extractImdbId(targetId, cur.item.imdb_id, cur.videoId),
       _progress: isFinished && !nextEp ? undefined : updatedProgress,
     };
 
-    const existingRaw = rawLibraryMapRef.current.get(cur.item.id);
+    const existingRaw = rawLibraryMapRef.current.get(targetId);
     const putObj = buildStremioLibraryPutItem(existingRaw, {
-      id: cur.item.id,
+      id: targetId,
       type: cur.item.type,
       name: cur.item.name,
       poster: cur.item.poster,
@@ -780,31 +801,105 @@ export const App: React.FC = () => {
       nextEpisodePending: Boolean(nextEp),
       finished: isFinished && !nextEp,
     });
-    rawLibraryMapRef.current.set(cur.item.id, putObj);
+    rawLibraryMapRef.current.set(targetId, putObj);
+
+    const staleAliases = findMatchingRawLibraryItems(rawLibraryMapRef.current, updatedItem).filter(
+      (raw) => String(raw._id) !== targetId && Number(raw.state?.timeOffset || 0) > 0
+    );
+    const clearedAliases = staleAliases.map((raw) => {
+      const rewound = buildStremioLibraryPutItem(raw, {
+        id: String(raw._id),
+        type: raw.type || cur.item.type,
+        name: raw.name || cur.item.name,
+        poster: raw.poster,
+        background: raw.background,
+        clearProgress: true,
+      });
+      rawLibraryMapRef.current.set(String(raw._id), rewound);
+      return rewound;
+    });
 
     setLibraryItems((prev) => {
       const inLib = !putObj.removed;
       const next = inLib
-        ? [updatedItem, ...prev.filter((x) => x.id !== cur.item.id)]
-        : prev.map((x) => (x.id === cur.item.id ? updatedItem : x));
+        ? [updatedItem, ...prev.filter((x) => !isSameLibraryTitle(x, updatedItem))]
+        : prev.map((x) => (isSameLibraryTitle(x, updatedItem) ? { ...x, _progress: updatedItem._progress } : x));
       if (!activeProfile.authKey) {
         localStorage.setItem(`alder_guest_lib_${activeProfile.id}`, JSON.stringify(next));
       }
       return next;
     });
     setContinueWatching((prev) => {
-      const filtered = prev.filter((x) => x.id !== cur.item.id);
+      const filtered = prev.filter((x) => !isSameLibraryTitle(x, updatedItem));
       if (nextEp || (!isFinished && ratio < 0.9)) {
         return [updatedItem, ...filtered];
       }
       return filtered;
     });
-    setSelectedItem((prev) => (prev && prev.id === cur.item.id ? updatedItem : prev));
+    setSelectedItem((prev) =>
+      prev && isSameLibraryTitle(prev, updatedItem) ? { ...prev, _progress: updatedItem._progress } : prev
+    );
 
     if (activeProfile.authKey) {
-      await saveLibraryItem(activeProfile.authKey, putObj).catch(() => {});
+      await saveLibraryItems(activeProfile.authKey, [putObj, ...clearedAliases]).catch(() => {});
     }
   }, [activeProfile, addons]);
+
+  const handleRemoveFromContinueWatching = useCallback(
+    async (item: MetaPreview) => {
+      if (!activeProfile) return;
+      const matchingRaw = findMatchingRawLibraryItems(rawLibraryMapRef.current, item);
+      const putItems =
+        matchingRaw.length > 0
+          ? matchingRaw.map((raw) => {
+              const rewound = buildStremioLibraryPutItem(raw, {
+                id: String(raw._id),
+                type: raw.type || item.type,
+                name: raw.name || item.name,
+                poster: raw.poster || item.poster,
+                background: raw.background || item.background,
+                clearProgress: true,
+              });
+              rawLibraryMapRef.current.set(String(raw._id), rewound);
+              return rewound;
+            })
+          : [
+              buildStremioLibraryPutItem(undefined, {
+                id: item.id,
+                type: item.type,
+                name: item.name,
+                poster: item.poster,
+                background: item.background,
+                clearProgress: true,
+              }),
+            ];
+
+      setContinueWatching((prev) => prev.filter((x) => !isSameLibraryTitle(x, item)));
+      setLibraryItems((prev) => {
+        const next = prev.map((x) =>
+          isSameLibraryTitle(x, item) ? { ...x, _progress: undefined } : x
+        );
+        if (!activeProfile.authKey) {
+          localStorage.setItem(`alder_guest_lib_${activeProfile.id}`, JSON.stringify(next));
+        }
+        return next;
+      });
+      setSelectedItem((prev) =>
+        prev && isSameLibraryTitle(prev, item) ? { ...prev, _progress: undefined } : prev
+      );
+
+      if (activeProfile.authKey) {
+        try {
+          await saveLibraryItems(activeProfile.authKey, putItems);
+        } catch {
+          showToast("Failed to sync removal with Stremio");
+          return;
+        }
+      }
+      showToast(`Removed “${item.name}” from Continue Watching`);
+    },
+    [activeProfile, showToast]
+  );
 
   // Periodic 20s progress sync so closing the window directly still saves Continue Watching
   useEffect(() => {
@@ -1253,7 +1348,24 @@ export const App: React.FC = () => {
                     saveLibraryItem(activeProfile.authKey, putObj).catch(() => {});
                   }
                   if (watched && item.type === "movie") {
-                    setContinueWatching((prev) => prev.filter((c) => c.id !== item.id));
+                    setContinueWatching((prev) => prev.filter((c) => !isSameLibraryTitle(c, item)));
+                    if (activeProfile.authKey) {
+                      const dupes = findMatchingRawLibraryItems(rawLibraryMapRef.current, item)
+                        .filter((raw) => String(raw._id) !== item.id && Number(raw.state?.timeOffset || 0) > 0)
+                        .map((raw) => {
+                          const rewound = buildStremioLibraryPutItem(raw, {
+                            id: String(raw._id),
+                            type: raw.type || item.type,
+                            name: raw.name || item.name,
+                            clearProgress: true,
+                          });
+                          rawLibraryMapRef.current.set(String(raw._id), rewound);
+                          return rewound;
+                        });
+                      if (dupes.length > 0) {
+                        saveLibraryItems(activeProfile.authKey, dupes).catch(() => {});
+                      }
+                    }
                   }
                   showToast(
                     watched
@@ -1291,6 +1403,7 @@ export const App: React.FC = () => {
                   }
                   showToast(exists ? "Removed from My Alder" : "Added to My Alder");
                 }}
+                onRemoveContinue={handleRemoveFromContinueWatching}
                 onPlay={playItem}
                 onShowSources={openSources}
                 onBack={() => setSelectedItem(null)}
@@ -1317,6 +1430,7 @@ export const App: React.FC = () => {
                 onOpenDetails={setSelectedItem}
                 onPlayNow={(it) => playItem(it)}
                 onShowSources={(it) => openSources(it)}
+                onRemoveContinue={handleRemoveFromContinueWatching}
               />
             ) : tab === "discover" ? (
               <DiscoverPage

@@ -118,11 +118,11 @@ export async function getLibrary(authKey: string): Promise<any[]> {
   return Array.isArray(json.result) ? json.result : [];
 }
 
-export async function saveLibraryItem(
+export async function saveLibraryItems(
   authKey: string,
-  item: Record<string, any>
+  items: Record<string, any>[]
 ): Promise<void> {
-  if (!authKey) return;
+  if (!authKey || items.length === 0) return;
   await fetchJson<any>(`${STREMIO_API}datastorePut`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -130,9 +130,16 @@ export async function saveLibraryItem(
       type: "DatastorePut",
       authKey,
       collection: "libraryItem",
-      changes: [item],
+      changes: items,
     }),
   });
+}
+
+export async function saveLibraryItem(
+  authKey: string,
+  item: Record<string, any>
+): Promise<void> {
+  return saveLibraryItems(authKey, [item]);
 }
 
 function addonBase(transportUrl: string): string {
@@ -325,6 +332,7 @@ export function buildStremioLibraryPutItem(
     inLibrary?: boolean;
     nextEpisodePending?: boolean;
     finished?: boolean;
+    clearProgress?: boolean;
   }
 ): Record<string, any> {
   const now = new Date().toISOString();
@@ -340,14 +348,18 @@ export function buildStremioLibraryPutItem(
 
   const hasProgress =
     opts.timeOffsetSec !== undefined && opts.durationSec !== undefined;
-  const offsetMs = opts.nextEpisodePending
+  const offsetMs = opts.clearProgress
+    ? 0
+    : opts.nextEpisodePending
     ? 1
     : opts.finished
     ? 0
     : hasProgress
     ? Math.max(0, Math.round(opts.timeOffsetSec! * 1000))
     : prevState.timeOffset ?? 0;
-  const durationMs = hasProgress
+  const durationMs = opts.clearProgress
+    ? prevState.duration ?? 0
+    : hasProgress
     ? Math.max(0, Math.round(opts.durationSec! * 1000))
     : prevState.duration ?? 0;
 
@@ -372,17 +384,176 @@ export function buildStremioLibraryPutItem(
       watched: prevState.watched ?? null,
       noNotif: prevState.noNotif ?? false,
       ...prevState,
-      timeWatched: opts.nextEpisodePending ? 0 : prevState.timeWatched ?? 0,
-      flaggedWatched: opts.nextEpisodePending
+      timeWatched: opts.clearProgress
+        ? prevState.timeWatched ?? 0
+        : opts.nextEpisodePending
+        ? 0
+        : prevState.timeWatched ?? 0,
+      flaggedWatched: opts.clearProgress
+        ? prevState.flaggedWatched ?? 0
+        : opts.nextEpisodePending
         ? 0
         : opts.finished
         ? 1
         : prevState.flaggedWatched ?? 0,
-      lastWatched: now,
+      lastWatched: opts.clearProgress ? prevState.lastWatched ?? now : now,
       timeOffset: offsetMs,
       duration: durationMs,
       video_id: opts.videoId ?? prevState.video_id ?? null,
     },
+  };
+}
+
+export interface LibraryIdentityLike {
+  id?: string;
+  _id?: string;
+  imdb_id?: string;
+  type?: string;
+  name?: string;
+  year?: number | string;
+  releaseInfo?: string;
+  poster?: string;
+  background?: string;
+  videoId?: string;
+  state?: { video_id?: string | null; lastWatched?: string; timeOffset?: number; duration?: number };
+  _progress?: { videoId?: string; timeOffset?: number; duration?: number };
+}
+
+export function normalizeTitleKey(name?: string): string {
+  if (!name) return "";
+  return name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+export function extractImdbId(
+  id?: string | null,
+  imdbId?: string | null,
+  videoId?: string | null
+): string | undefined {
+  const candidates = [id, imdbId, videoId ? String(videoId).split(":")[0] : undefined];
+  for (const c of candidates) {
+    if (typeof c === "string" && /^tt\d+$/i.test(c.trim())) {
+      return c.trim().toLowerCase();
+    }
+  }
+  return undefined;
+}
+
+export function extractReleaseYear(
+  year?: number | string | null,
+  releaseInfo?: string | null
+): number | null {
+  for (const src of [year, releaseInfo]) {
+    if (src === undefined || src === null) continue;
+    const m = String(src).match(/\b((?:19|20)\d{2})\b/);
+    if (m) return parseInt(m[1], 10);
+  }
+  return null;
+}
+
+export function isSameLibraryTitle(a: LibraryIdentityLike, b: LibraryIdentityLike): boolean {
+  const idA = (a.id ?? a._id ?? "").trim();
+  const idB = (b.id ?? b._id ?? "").trim();
+  if (idA && idB && idA === idB) return true;
+
+  const typeA = (a.type || "movie").toLowerCase();
+  const typeB = (b.type || "movie").toLowerCase();
+  if (typeA !== typeB) return false;
+
+  const imdbA = extractImdbId(idA, a.imdb_id, a._progress?.videoId ?? a.state?.video_id ?? a.videoId);
+  const imdbB = extractImdbId(idB, b.imdb_id, b._progress?.videoId ?? b.state?.video_id ?? b.videoId);
+  if (imdbA && imdbB) {
+    return imdbA === imdbB;
+  }
+
+  const keyA = normalizeTitleKey(a.name);
+  const keyB = normalizeTitleKey(b.name);
+  if (!keyA || !keyB || keyA !== keyB) return false;
+
+  const yearA = extractReleaseYear(a.year, a.releaseInfo);
+  const yearB = extractReleaseYear(b.year, b.releaseInfo);
+  if (yearA !== null && yearB !== null && Math.abs(yearA - yearB) > 1) {
+    return false;
+  }
+  return true;
+}
+
+export function dedupeContinueWatching<T extends MetaPreview>(items: T[]): T[] {
+  const out: T[] = [];
+  for (const item of items) {
+    const existingIdx = out.findIndex((existing) => isSameLibraryTitle(existing, item));
+    if (existingIdx < 0) {
+      out.push({ ...item });
+      continue;
+    }
+    const existing = out[existingIdx];
+    out[existingIdx] = {
+      ...existing,
+      poster: existing.poster || item.poster,
+      background: existing.background || item.background,
+      imdb_id: existing.imdb_id || item.imdb_id || extractImdbId(item.id, item.imdb_id, item._progress?.videoId),
+    };
+  }
+  return out;
+}
+
+export function findMatchingRawLibraryItems(
+  rawMap: Map<string, any>,
+  target: LibraryIdentityLike
+): any[] {
+  const matches: any[] = [];
+  for (const raw of rawMap.values()) {
+    if (raw && isSameLibraryTitle(raw, target)) {
+      matches.push(raw);
+    }
+  }
+  return matches;
+}
+
+export function resolveLibraryTargetId(
+  rawMap: Map<string, any>,
+  item: LibraryIdentityLike,
+  videoId?: string
+): string {
+  const itemId = (item.id ?? item._id ?? "").trim();
+  const directImdb = extractImdbId(itemId, item.imdb_id, videoId ?? item._progress?.videoId ?? item.state?.video_id);
+  if (directImdb) return directImdb;
+
+  const matches = findMatchingRawLibraryItems(rawMap, item);
+  const imdbMatch = matches.find((m) => /^tt\d+$/i.test(String(m._id || "")));
+  if (imdbMatch?._id) return String(imdbMatch._id);
+  if (matches.length > 0 && matches[0]._id) return String(matches[0]._id);
+  return itemId;
+}
+
+export function resolveCanonicalMetaDetail(preview: MetaPreview, fetched: MetaDetail): MetaDetail {
+  const previewIsImdb = /^tt\d+$/i.test(preview.id);
+  const fetchedIsImdb = /^tt\d+$/i.test(fetched.id);
+  const imdbFromMeta = extractImdbId(fetched.id, fetched.imdb_id, preview.imdb_id);
+
+  let canonicalId = fetched.id;
+  if (previewIsImdb && !fetchedIsImdb) {
+    canonicalId = preview.id;
+  } else if (!previewIsImdb && !fetchedIsImdb && imdbFromMeta) {
+    const isMovie = (fetched.type || preview.type || "movie") === "movie";
+    const videosUseImdb = Boolean(
+      fetched.videos?.length && fetched.videos.some((v) => String(v.id).startsWith(`${imdbFromMeta}:`))
+    );
+    if (isMovie || videosUseImdb) {
+      canonicalId = imdbFromMeta;
+    }
+  }
+
+  return {
+    ...fetched,
+    id: canonicalId,
+    imdb_id: imdbFromMeta || (previewIsImdb ? preview.id : undefined),
+    _progress: preview._progress,
   };
 }
 
