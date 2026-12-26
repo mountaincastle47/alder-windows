@@ -323,6 +323,7 @@ fn shared_http_client() -> &'static reqwest::Client {
     })
 }
 
+#[allow(dead_code)]
 fn subsample_cues(cues: &[(i64, i64)], max_cues: usize) -> Vec<(i64, i64)> {
     if cues.len() <= max_cues {
         return cues.to_vec();
@@ -741,8 +742,11 @@ fn speech_f1_score_ms(
     let f1 = (2.0 * overlap as f64) / ((ref_total + t_total) as f64 + 1e-6);
 
     let mut start_sum = 0.0f64;
+    let mut start_w = 0.0f64;
     let mut r_idx = 0usize;
-    for &(ts, _) in target_scaled {
+    for (ti, &(ts, _)) in target_scaled.iter().enumerate() {
+        let is_turn = ti == 0 || (ts - target_scaled[ti - 1].1) >= 400;
+        let w = if is_turn { 2.0 } else { 1.0 };
         let s = ts + offset_ms;
         while r_idx + 1 < ref_starts.len() && ref_starts[r_idx + 1] < s {
             r_idx += 1;
@@ -752,24 +756,80 @@ fn speech_f1_score_ms(
             best_err = best_err.min((s - ref_starts[r_idx + 1]).abs());
         }
         if best_err < 450 {
-            start_sum += 1.0 - (best_err as f64 / 450.0);
+            start_sum += w * (1.0 - (best_err as f64 / 450.0));
+        }
+        start_w += w;
+    }
+    let start_match = if start_w > 0.0 { start_sum / start_w } else { 0.0 };
+    (0.50 * f1 + 0.50 * start_match, f1)
+}
+
+/// Stage 3: weighted-median onset residual refinement with MAD outlier rejection.
+fn refine_offset_weighted_median_ms(
+    ref_starts: &[i64],
+    target_scaled: &[(i64, i64)],
+    base_offset_ms: i64,
+) -> i64 {
+    if ref_starts.is_empty() || target_scaled.len() < 4 {
+        return base_offset_ms;
+    }
+    let mut residuals: Vec<(i64, f64)> = Vec::new();
+    let mut r_idx = 0usize;
+    for (ti, &(ts, _)) in target_scaled.iter().enumerate() {
+        let is_turn = ti == 0 || (ts - target_scaled[ti - 1].1) >= 400;
+        let w = if is_turn { 2.0 } else { 1.0 };
+        let s = ts + base_offset_ms;
+        while r_idx + 1 < ref_starts.len() && ref_starts[r_idx + 1] < s {
+            r_idx += 1;
+        }
+        let mut best_r = ref_starts[r_idx] - s;
+        if r_idx + 1 < ref_starts.len() {
+            let r2 = ref_starts[r_idx + 1] - s;
+            if r2.abs() < best_r.abs() {
+                best_r = r2;
+            }
+        }
+        if best_r.abs() <= 450 {
+            residuals.push((best_r, w));
         }
     }
-    let start_match = start_sum / (target_scaled.len() as f64);
-    (0.72 * f1 + 0.28 * start_match, f1)
+    if residuals.len() < 3 {
+        return base_offset_ms;
+    }
+    residuals.sort_by_key(|&(r, _)| r);
+    let med = residuals[residuals.len() / 2].0;
+    let mut abs_devs: Vec<i64> = residuals.iter().map(|&(r, _)| (r - med).abs()).collect();
+    abs_devs.sort_unstable();
+    let mad = abs_devs[abs_devs.len() / 2];
+    let thresh = ((mad as f64) * 2.5).round() as i64;
+    let thresh = thresh.max(80);
+    let filtered: Vec<(i64, f64)> = residuals
+        .into_iter()
+        .filter(|&(r, _)| (r - med).abs() <= thresh)
+        .collect();
+    let total_w: f64 = filtered.iter().map(|&(_, w)| w).sum();
+    if filtered.is_empty() || total_w <= 0.0 {
+        return base_offset_ms;
+    }
+    let mut acc = 0.0f64;
+    for &(r, w) in &filtered {
+        acc += w;
+        if acc >= total_w * 0.5 {
+            return base_offset_ms + r;
+        }
+    }
+    base_offset_ms + filtered[filtered.len() - 1].0
 }
 
 /// Cross-correlate `target_text` against a guaranteed video-matched `ref_text`
-/// across PAL/NTSC framerate ratios and offsets in [-180s, +180s] using a two-stage
-/// Multi-Anchor Vote Histogram + Continuous Speech-Interval F1 matcher.
+/// across PAL/NTSC framerate ratios and offsets in [-360s, +360s] using ALL cues:
+/// Multi-Anchor Vote Histogram + Speech-Onset-Weighted F1 + Weighted-Median Onset Residual polish.
 pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Option<(f64, i64, String)> {
-    let t_raw = collect_cue_intervals_ms(target_text);
-    let r_raw = collect_cue_intervals_ms(ref_text);
-    if t_raw.len() < 8 || r_raw.len() < 8 {
+    let t_cues = collect_cue_intervals_ms(target_text);
+    let r_cues = collect_cue_intervals_ms(ref_text);
+    if t_cues.len() < 8 || r_cues.len() < 8 {
         return None;
     }
-    let t_cues = subsample_cues(&t_raw, 450);
-    let r_cues = subsample_cues(&r_raw, 450);
 
     let (r_merged, r_total) = merge_intervals_ms(r_cues.clone());
     if r_total < 4_000 {
@@ -785,7 +845,7 @@ pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Opt
         (24.0 / 25.0, "24→25fps"),
     ];
 
-    const MAX_SHIFT_MS: i64 = 180_000;
+    const MAX_SHIFT_MS: i64 = 360_000;
     const BIN_MS: i64 = 100;
     const NUM_BINS: usize = ((MAX_SHIFT_MS * 2) / BIN_MS) as usize + 1;
 
@@ -902,6 +962,13 @@ pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Opt
         }
         scale_evals.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         if let Some((top_d, top_sc, top_f1)) = scale_evals.first_mut() {
+            let med_d = refine_offset_weighted_median_ms(&r_starts, &t_scaled, *top_d);
+            let (med_sc, med_f1) = speech_f1_score_ms(&r_merged, r_total, &r_starts, &t_scaled, med_d);
+            if med_sc >= *top_sc - 0.015 {
+                *top_d = med_d;
+                *top_sc = (*top_sc).max(med_sc);
+                *top_f1 = med_f1;
+            }
             let base = *top_d;
             for step in -2..=2 {
                 let d = base + step * 10;
@@ -946,7 +1013,7 @@ pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Opt
     }
 
     let scale_changed = (best_scale - 1.0).abs() > 0.005;
-    let offset_changed = best_offset_ms.abs() >= 300;
+    let offset_changed = best_offset_ms.abs() >= 80;
     if !scale_changed && !offset_changed {
         return None;
     }
@@ -1381,7 +1448,37 @@ Hello<br>World &amp; Friends!
             auto_sync_srt_against_reference(&target_srt, &ref_srt).expect("must recover +32.83s on 2000 cues");
         let elapsed_ms = start.elapsed().as_millis();
         assert!((scale - 1.0).abs() < 0.005);
-        assert!((offset_ms - 32_830).abs() <= 150, "offset was {offset_ms}");
-        assert!(elapsed_ms < 100, "2000-cue sync took {elapsed_ms}ms (expected <100ms)");
+        assert!((offset_ms - 32_830).abs() <= 20, "offset was {offset_ms}");
+        assert!(elapsed_ms < 250, "2000-cue sync took {elapsed_ms}ms");
+    }
+
+    #[test]
+    fn auto_sync_handles_mismatched_durations_large_shift_and_small_shift() {
+        let mut ref_srt = String::new();
+        let mut tgt_mismatch = String::new();
+        let mut tgt_large = String::new();
+        let mut tgt_small = String::new();
+        let mut t = 300_000u64; // start at 5:00 so -250s is positive
+        for i in 0..120u64 {
+            let gap = if i % 5 == 0 { 4_200 + (i * 89) % 2_000 } else { 550 + (i * 61) % 900 };
+            t += gap;
+            let dur = 1_500 + (i * 131) % 1_800;
+            // Translation duration varies +-450ms while speech start stays accurate
+            let end_jitter = ((i * 73) % 900) as i64 - 450;
+            let tgt_dur = (dur as i64 + end_jitter).max(600) as u64;
+            ref_srt.push_str(&format!("{}\n{} --> {}\nRef {i}\n\n", i + 1, format_srt_time(t), format_srt_time(t + dur)));
+            tgt_mismatch.push_str(&format!("{}\n{} --> {}\nKo {i}\n\n", i + 1, format_srt_time(t - 12_340), format_srt_time(t - 12_340 + tgt_dur)));
+            tgt_large.push_str(&format!("{}\n{} --> {}\nKo {i}\n\n", i + 1, format_srt_time(t - 250_000), format_srt_time(t - 250_000 + tgt_dur)));
+            tgt_small.push_str(&format!("{}\n{} --> {}\nKo {i}\n\n", i + 1, format_srt_time(t - 150), format_srt_time(t - 150 + dur)));
+            t += dur;
+        }
+        let (_, m_off, _) = auto_sync_srt_against_reference(&tgt_mismatch, &ref_srt).expect("mismatch sync");
+        assert!((m_off - 12_340).abs() <= 20, "mismatch offset={m_off}");
+
+        let (_, l_off, _) = auto_sync_srt_against_reference(&tgt_large, &ref_srt).expect("large +250s sync");
+        assert!((l_off - 250_000).abs() <= 20, "large offset={l_off}");
+
+        let (_, s_off, _) = auto_sync_srt_against_reference(&tgt_small, &ref_srt).expect("small +150ms sync");
+        assert!((s_off - 150).abs() <= 20, "small offset={s_off}");
     }
 }

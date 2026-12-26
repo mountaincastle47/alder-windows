@@ -20,13 +20,13 @@ local FAST_MAX_SHIFT = 180.0
 local EMB_MAX_SHIFT = 360.0
 local VAD_MAX_SHIFT = 120.0
 local HIST_BIN = 0.10
-local MIN_APPLY_OFFSET = 0.28
-local UPDATE_HYSTERESIS = 0.30
+local MIN_APPLY_OFFSET = 0.08
+local UPDATE_HYSTERESIS = 0.06
 local MAX_OBS_CUES = 18
 local MIN_OBS_CUES = 2
-local VAD_STEP = 0.10
-local VAD_MIN_SAMPLES = 100   -- 10s of playback (fast & false-lock safe)
-local VAD_MAX_SAMPLES = 320   -- 32s sliding window
+local VAD_STEP = 0.05
+local VAD_MIN_SAMPLES = 200   -- 10s of playback at 20Hz (fast & false-lock safe)
+local VAD_MAX_SAMPLES = 600   -- 30s sliding window at 20Hz
 local MAX_CACHE_ENTRIES = 160
 
 -- Pre-allocated histogram buffers to avoid per-cue allocations
@@ -65,6 +65,7 @@ local state = {
     vad_samples = {},         -- array of { t = time_pos, db = rms_db, ch = {c1,c2,c3} }
     vad_last_cand = nil,      -- { d = offset, t = time_pos }
     vad_locked = false,
+    vad_locked_r = -1.0,
     vad_timer = nil,
     vad_warmup_timer = nil,
     drift_timer = nil,
@@ -92,13 +93,13 @@ end
 -- ============================================================================
 
 local function get_cache_file()
-    local expanded = mp.command_native({"expand-path", "~~/sub_autosync_cache.json"})
+    local expanded = mp.command_native({"expand-path", "~~/sub_autosync_cache_v2.json"})
     if expanded and expanded ~= "" and not expanded:find("~~") then
         return expanded
     end
     local tmp = os.getenv("TEMP") or os.getenv("TMP")
     if tmp and tmp ~= "" then
-        return utils.join_path(tmp, "alder_sub_autosync_cache.json")
+        return utils.join_path(tmp, "alder_sub_autosync_cache_v2.json")
     end
     return nil
 end
@@ -359,8 +360,9 @@ local function evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, 
 
     local f1 = (2.0 * overlap) / (obs_total + k_total + 1e-6)
 
-    -- Cue-start + cue-end edge precision bonus (disambiguates monologues & short 2-3 cue bursts!)
+    -- Speech-onset-weighted cue precision bonus (2x weight on speech-turn starts after >= 400ms silence)
     local start_sum = 0.0
+    local start_w = 0.0
     local end_sum = 0.0
     local ks_idx = 1
     local ks_n = #k_starts
@@ -368,6 +370,8 @@ local function evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, 
     for m = 1, obs_n do
         local es = obs_cues[m].s
         local ee = obs_cues[m].e
+        local is_turn = (m == 1) or ((es - obs_cues[m - 1].e) >= 0.40)
+        local w = is_turn and 2.0 or 1.0
         while ks_idx < ks_n and k_starts[ks_idx + 1] < es do
             ks_idx = ks_idx + 1
         end
@@ -381,17 +385,76 @@ local function evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, 
             local de = math.abs(ee - k_ends[kk])
             if de < best_e then best_e = de end
         end
-        if best_s < 0.42 then
-            start_sum = start_sum + (1.0 - best_s / 0.42)
+        if best_s < 0.45 then
+            start_sum = start_sum + w * (1.0 - best_s / 0.45)
         end
+        start_w = start_w + w
         if best_e < 0.48 then
             end_sum = end_sum + (1.0 - best_e / 0.48)
         end
     end
-    local edge_match = (0.68 * start_sum + 0.32 * end_sum) / obs_n
+    local start_match = start_w > 0 and (start_sum / start_w) or 0.0
+    local end_match = end_sum / obs_n
+    local onset_match = 0.82 * start_match + 0.18 * end_match
 
-    local score = 0.60 * f1 + 0.40 * edge_match
+    local score = 0.50 * f1 + 0.50 * onset_match
     return score, f1
+end
+
+-- Stage 3: Weighted-median onset residual refinement with MAD outlier rejection
+local function refine_offset_weighted_median(obs_cues, work_ext, base_d)
+    local residuals = {}
+    local obs_n = #obs_cues
+    local ext_n = #work_ext
+    for m = 1, obs_n do
+        local es = obs_cues[m].s
+        local is_turn = (m == 1) or ((es - obs_cues[m - 1].e) >= 0.40)
+        local w = is_turn and 2.0 or 1.0
+        local target_k = es - base_d
+        local k_lo = lower_bound_cues(work_ext, target_k - 0.6)
+        local best_err = 999.0
+        local best_r = nil
+        for j = k_lo, ext_n do
+            local ks = work_ext[j].s
+            if ks > target_k + 0.6 then break end
+            local r = es - ks - base_d
+            local ae = math.abs(r)
+            if ae < best_err then
+                best_err = ae
+                best_r = r
+            end
+        end
+        if best_r and best_err <= 0.45 then
+            residuals[#residuals + 1] = { r = best_r, w = w }
+        end
+    end
+    if #residuals < 2 then return base_d end
+    table.sort(residuals, function(a, b) return a.r < b.r end)
+    local med = residuals[math.floor((#residuals + 1) / 2)].r
+    local abs_devs = {}
+    for i = 1, #residuals do
+        abs_devs[i] = math.abs(residuals[i].r - med)
+    end
+    table.sort(abs_devs)
+    local mad = abs_devs[math.floor((#abs_devs + 1) / 2)]
+    local thresh = math.max(0.08, 2.5 * mad)
+    local filtered = {}
+    local total_w = 0.0
+    for i = 1, #residuals do
+        if math.abs(residuals[i].r - med) <= thresh then
+            filtered[#filtered + 1] = residuals[i]
+            total_w = total_w + residuals[i].w
+        end
+    end
+    if #filtered == 0 or total_w <= 0 then return base_d end
+    local acc = 0.0
+    for i = 1, #filtered do
+        acc = acc + filtered[i].w
+        if acc >= total_w * 0.5 then
+            return base_d + filtered[i].r
+        end
+    end
+    return base_d + filtered[#filtered].r
 end
 
 local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scale, max_shift)
@@ -536,12 +599,20 @@ local function find_best_offset_at_scale(obs_cues, ext_cues, current_delay, scal
     local top = evaluated[1]
     if not top then return nil end
 
-    -- Fine 10ms polish around the winning offset
+    -- Stage 3: Weighted-median onset residual polish + fine 10ms polish around the winning offset
+    local med_d = refine_offset_weighted_median(obs_cues, work_ext, top.d)
+    local med_sc, med_f1 = evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, work_ext, med_d)
     local fine_d = top.d
     local fine_sc = top.score
     local fine_f1 = top.f1
+    if med_sc >= fine_sc - 0.015 then
+        fine_d = med_d
+        fine_sc = math.max(fine_sc, med_sc)
+        fine_f1 = med_f1
+    end
+    local polish_base = fine_d
     for step = -2, 2 do
-        local d = top.d + step * 0.01
+        local d = polish_base + step * 0.01
         local sc, f1 = evaluate_offset(obs_cues, obs_merged, obs_total, win_lo, win_hi, work_ext, d)
         if sc > fine_sc then
             fine_sc = sc
@@ -677,9 +748,9 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
     local dr = p85 - p12
     if dr < 6.0 then return nil end
 
-    -- Continuous 0..1 normalized speech activity envelope (far more resistant to music/LFE than binary)
+    -- Continuous 0..1 normalized speech activity envelope + onset flux emphasis at 50ms resolution
     local grid_len = math.floor((t1 - t0) / VAD_STEP) + 1
-    if grid_len < 90 or grid_len > 450 then return nil end
+    if grid_len < 180 or grid_len > 900 then return nil end
     local a_raw = {}
     for g = 1, grid_len do a_raw[g] = 0.0 end
     for i = 1, n do
@@ -709,11 +780,17 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
                 wsum = wsum + w
             end
         end
-        local v = acc / wsum
+        local base_v = acc / wsum
+        local flux = 0.0
+        if g > 2 then
+            local diff = base_v - a_raw[g - 2]
+            if diff > 0.12 then flux = math.min(0.45, diff * 0.8) end
+        end
+        local v = math.min(1.35, base_v + flux)
         a[g] = v
         sum_a = sum_a + v
         sum_a2 = sum_a2 + v * v
-        local is_on = v >= 0.42
+        local is_on = base_v >= 0.42
         if is_on then
             active_bins = active_bins + 1
             if not first_sp then first_sp = g end
@@ -724,7 +801,7 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
     end
 
     local frac_a = active_bins / grid_len
-    if frac_a < 0.14 or frac_a > 0.85 then return nil end
+    if frac_a < 0.12 or frac_a > 0.88 then return nil end
 
     -- Require >= 4 distinct speech bursts spanning >= 8.0s so intros/music never false-lock
     if bursts < 4 or not first_sp or not last_sp or ((last_sp - first_sp) * VAD_STEP) < 8.0 then
@@ -732,14 +809,16 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
     end
 
     local var_a = sum_a2 - (sum_a * sum_a) / grid_len
-    if var_a < 0.8 then return nil end
+    if var_a < 1.2 then return nil end
 
     local k_origin = t0 - VAD_MAX_SHIFT
     local pad_steps = math.floor((VAD_MAX_SHIFT * 2.0) / VAD_STEP)
     local k_len = grid_len + pad_steps + 4
     local k_grid = {}
-    for idx = 1, k_len do k_grid[idx] = 0 end
+    for idx = 1, k_len do k_grid[idx] = 0.0 end
 
+    -- Onset-weighted subtitle template: first 300ms of each cue weighted 1.5x
+    local onset_steps = math.floor(0.30 / VAD_STEP)
     local start_i = lower_bound_cues(ext_cues, k_origin - 25.0)
     local k_end_time = t1 + VAD_MAX_SHIFT + 2.0
     for i = start_i, #ext_cues do
@@ -747,12 +826,17 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         if c.s > k_end_time then break end
         local g1 = math.max(1, math.floor((c.s - k_origin) / VAD_STEP) + 1)
         local g2 = math.min(k_len, math.floor((c.e - k_origin) / VAD_STEP) + 1)
-        for g = g1, g2 do k_grid[g] = 1 end
+        local g_on = math.min(g2, g1 + onset_steps - 1)
+        for g = g1, g_on do k_grid[g] = 1.5 end
+        for g = g_on + 1, g2 do k_grid[g] = 1.0 end
     end
 
-    local k_pref = { [0] = 0 }
+    local k_pref = { [0] = 0.0 }
+    local k2_pref = { [0] = 0.0 }
     for idx = 1, k_len do
-        k_pref[idx] = k_pref[idx - 1] + k_grid[idx]
+        local kv = k_grid[idx]
+        k_pref[idx] = k_pref[idx - 1] + kv
+        k2_pref[idx] = k2_pref[idx - 1] + kv * kv
     end
 
     local max_lag = math.floor(VAD_MAX_SHIFT / VAD_STEP)
@@ -761,21 +845,23 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         local base = max_lag - lag_steps
         if base < 0 or base + grid_len > k_len then return -1.0 end
         local sum_k = k_pref[base + grid_len] - k_pref[base]
-        if sum_k < 8 or sum_k > grid_len - 8 then return -1.0 end
+        if sum_k < 12.0 then return -1.0 end
+        local sum_k2 = k2_pref[base + grid_len] - k2_pref[base]
+        local var_k = sum_k2 - (sum_k * sum_k) / grid_len
+        if var_k < 1.5 then return -1.0 end
         local dot = 0.0
         for g = 1, grid_len do
-            if k_grid[base + g] == 1 then
-                dot = dot + a[g]
+            local kv = k_grid[base + g]
+            if kv > 0.0 then
+                dot = dot + a[g] * kv
             end
         end
         local cov = dot - (sum_a * sum_k) / grid_len
-        local var_k = sum_k - (sum_k * sum_k) / grid_len
-        if var_k < 1.0 then return -1.0 end
         return cov / math.sqrt(var_a * var_k)
     end
 
     local coarse_peaks = {}
-    for lag = -max_lag, max_lag, 2 do
+    for lag = -max_lag, max_lag, 4 do
         local r = corr_at_lag(lag)
         scores[lag] = r
         coarse_peaks[#coarse_peaks + 1] = { lag = lag, r = r }
@@ -787,7 +873,7 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         local cl = coarse_peaks[i].lag
         local distinct = true
         for j = 1, #top_lags do
-            if math.abs(top_lags[j] - cl) < 20 then distinct = false; break end
+            if math.abs(top_lags[j] - cl) < 40 then distinct = false; break end
         end
         if distinct then
             top_lags[#top_lags + 1] = cl
@@ -799,7 +885,7 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
     local best_lag = 0
     for i = 1, #top_lags do
         local center = top_lags[i]
-        for lag = center - 2, center + 2 do
+        for lag = center - 4, center + 4 do
             local r = corr_at_lag(lag)
             if r > best_r then
                 best_r = r
@@ -808,15 +894,27 @@ local function find_best_offset_from_vad(vad_samples, ext_cues)
         end
     end
 
+    -- Parabolic sub-bin interpolation (~15-25ms precision)
+    local sub_lag = best_lag
+    local r_prev = corr_at_lag(best_lag - 1)
+    local r_next = corr_at_lag(best_lag + 1)
+    local denom = (r_prev - 2.0 * best_r + r_next)
+    if math.abs(denom) > 1e-6 then
+        local frac = 0.5 * (r_prev - r_next) / denom
+        if frac > -0.5 and frac < 0.5 then
+            sub_lag = best_lag + frac
+        end
+    end
+
     local second_r = -1.0
-    for lag = -max_lag, max_lag, 2 do
-        if math.abs(lag - best_lag) >= 20 then
+    for lag = -max_lag, max_lag, 4 do
+        if math.abs(lag - best_lag) >= 40 then
             local r = scores[lag] or -1.0
             if r > second_r then second_r = r end
         end
     end
 
-    local best_delta = best_lag * VAD_STEP
+    local best_delta = sub_lag * VAD_STEP
     local margin = best_r - math.max(second_r, 0.0)
     return {
         offset = best_delta,
@@ -923,8 +1021,11 @@ local function start_vad_fallback()
             return
         end
         if mp.get_property_bool("pause", false) then return end
-        local pos = mp.get_property_number("time-pos")
-        if not pos or pos < 0 then return end
+        local raw_pos = mp.get_property_number("time-pos")
+        if not raw_pos or raw_pos < 0 then return end
+        local abuf = mp.get_property_number("audio-buffer", 0.2) or 0.2
+        if abuf < 0 then abuf = 0 elseif abuf > 0.8 then abuf = 0.8 end
+        local pos = raw_pos + abuf + 0.10
 
         if #state.vad_samples > 0 then
             local prev_t = state.vad_samples[#state.vad_samples].t
@@ -950,8 +1051,8 @@ local function start_vad_fallback()
                     return x
                 end
                 ch1, ch2, ch3 = clamp_db(ch1), clamp_db(ch2), clamp_db(ch3)
-                -- Default isolate index 3 (standard WAVE/AC-3/DTS FC); dynamic selector below picks AAC FC (idx 2) automatically
-                rms = (ch3 < -52.0) and -80.0 or (ch3 - 0.55 * math.max(ch1, ch2))
+                -- Dominance penalty in dBFS: avoids inverting negative dB values on quiet dialogue
+                rms = (ch3 < -52.0) and -80.0 or (ch3 - 0.45 * math.max(0.0, math.max(ch1, ch2) - ch3))
             else
                 rms = tonumber(meta["lavfi.astats.Overall.RMS_level"] or meta["lavfi.astats.1.RMS_level"])
             end
@@ -967,8 +1068,8 @@ local function start_vad_fallback()
             table.remove(state.vad_samples, 1)
         end
 
-        -- Evaluate every 0.5s once >= 8s collected
-        if #state.vad_samples >= VAD_MIN_SAMPLES and (#state.vad_samples % 5 == 0) then
+        -- Evaluate every 0.5s (10 samples at 20Hz) once >= 10s collected
+        if #state.vad_samples >= VAD_MIN_SAMPLES and (#state.vad_samples % 10 == 0) then
             -- If 5.1/7.1 surround, dynamically pick whichever front channel (FL/FC/FR) has highest
             -- dynamic range (p85 - p12) so BOTH AC-3/DTS (FC=3) AND AAC (FC=2) work identically!
             local eval_samples = state.vad_samples
@@ -991,7 +1092,7 @@ local function start_vad_fallback()
                         local fc_v = s[best_k] or -80.0
                         local o1 = (best_k == "c1") and (s.c2 or -80.0) or (s.c1 or -80.0)
                         local o2 = (best_k == "c3") and (s.c2 or -80.0) or (s.c3 or -80.0)
-                        local iso = (fc_v < -52.0) and -80.0 or (fc_v - 0.55 * math.max(o1, o2))
+                        local iso = (fc_v < -52.0) and -80.0 or (fc_v - 0.45 * math.max(0.0, math.max(o1, o2) - fc_v))
                         if iso < -80.0 then iso = -80.0 elseif iso > 0.0 then iso = 0.0 end
                         eval_samples[k] = { t = s.t, db = iso }
                     end
@@ -1003,21 +1104,21 @@ local function start_vad_fallback()
                     #state.vad_samples, res.offset, res.r, res.second_r, res.margin)
                 local n_s = #state.vad_samples
                 local strong, cand_r, cand_m, cand_dt
-                if n_s < 120 then
-                    strong = (res.r >= 0.58 and res.margin >= 0.18)
-                    cand_r, cand_m, cand_dt = 0.44, 0.14, 1.4
-                elseif n_s < 180 then
-                    strong = (res.r >= 0.42 and res.margin >= 0.13)
-                    cand_r, cand_m, cand_dt = 0.34, 0.10, 1.0
+                if n_s < 240 then
+                    strong = (res.r >= 0.56 and res.margin >= 0.16)
+                    cand_r, cand_m, cand_dt = 0.42, 0.12, 1.2
+                elseif n_s < 360 then
+                    strong = (res.r >= 0.40 and res.margin >= 0.12)
+                    cand_r, cand_m, cand_dt = 0.32, 0.09, 1.0
                 else
-                    strong = (res.r >= 0.32 and res.margin >= 0.10)
-                    cand_r, cand_m, cand_dt = 0.28, 0.08, 1.4
+                    strong = (res.r >= 0.30 and res.margin >= 0.09)
+                    cand_r, cand_m, cand_dt = 0.26, 0.08, 1.2
                 end
                 local confirmed = false
                 if not strong and res.r >= cand_r and res.margin >= cand_m then
-                    if state.vad_last_cand and (pos - state.vad_last_cand.t) >= cand_dt and math.abs(state.vad_last_cand.d - res.offset) <= 0.35 then
+                    if state.vad_last_cand and (pos - state.vad_last_cand.t) >= cand_dt and math.abs(state.vad_last_cand.d - res.offset) <= 0.30 then
                         confirmed = true
-                    elseif not state.vad_last_cand or math.abs(state.vad_last_cand.d - res.offset) > 0.35 then
+                    elseif not state.vad_last_cand or math.abs(state.vad_last_cand.d - res.offset) > 0.30 then
                         state.vad_last_cand = { d = res.offset, t = pos }
                     end
                 elseif not strong then
@@ -1025,22 +1126,29 @@ local function start_vad_fallback()
                 end
                 if strong or confirmed then
                     local locked_n = #state.vad_samples
-                    state.vad_locked = true
-                    stop_vad()
-                    local final_off = (math.abs(res.offset) >= MIN_APPLY_OFFSET) and res.offset or 0.0
-                    state.applied_delay = final_off
-                    if final_off ~= 0.0 then
-                        set_sub_delay_internal(final_off)
-                        local label = string.format("Auto-Sync: %+.2fs (audio)", final_off)
-                        set_status(label)
-                        log_info("Audio-VAD locked offset=%+.2fs (n=%d r=%.3f margin=%.3f)", final_off, locked_n, res.r, res.margin)
-                    else
-                        set_status("Auto-Sync: in sync (audio)")
-                        log_info("Audio-VAD confirmed in sync (offset=%+.2fs r=%.3f)", res.offset, res.r)
+                    local prev_r = state.vad_locked_r
+                    local should_update = (state.applied_delay == nil)
+                        or (res.r >= prev_r + 0.08 and math.abs(res.offset - (state.applied_delay or 0.0)) >= 0.08)
+                    local is_final = (locked_n >= 440) or (res.r >= 0.58 and res.margin >= 0.16)
+                    if should_update then
+                        local final_off = (math.abs(res.offset) >= MIN_APPLY_OFFSET) and res.offset or 0.0
+                        state.applied_delay = final_off
+                        state.vad_locked_r = res.r
+                        if final_off ~= 0.0 then
+                            set_sub_delay_internal(final_off)
+                            set_status(string.format("Auto-Sync: %+.2fs (audio)", final_off))
+                            log_info("Audio-VAD locked offset=%+.2fs (n=%d r=%.3f margin=%.3f final=%s)", final_off, locked_n, res.r, res.margin, tostring(is_final))
+                        else
+                            set_status("Auto-Sync: in sync (audio)")
+                            log_info("Audio-VAD confirmed in sync (offset=%+.2fs r=%.3f)", res.offset, res.r)
+                        end
+                        if res.r >= 0.40 and res.margin >= 0.12 then
+                            save_cache_entry(state.cache_key, final_off, 0.0, pos)
+                        end
                     end
-                    -- Only persist high-confidence VAD locks so weak guesses never poison cache
-                    if res.r >= 0.40 and res.margin >= 0.12 then
-                        save_cache_entry(state.cache_key, final_off, 0.0, pos)
+                    if is_final then
+                        state.vad_locked = true
+                        stop_vad()
                     end
                 end
             end
@@ -1168,9 +1276,11 @@ local function apply_lock_result(res)
                 save_cache_entry(state.cache_key, offset, state.drift_slope, t_mid)
             end
         end
-    elseif math.abs(offset - cur) >= UPDATE_HYSTERESIS or (state.provisional_lock and not is_provisional) then
+    elseif math.abs(offset - cur) >= (state.cached_lock and 0.12 or UPDATE_HYSTERESIS) or (state.provisional_lock and not is_provisional) then
         state.provisional_lock = is_provisional
-        if math.abs(offset - cur) >= UPDATE_HYSTERESIS then
+        local min_shift = state.cached_lock and 0.12 or UPDATE_HYSTERESIS
+        if math.abs(offset - cur) >= min_shift then
+            state.cached_lock = false
             state.applied_delay = offset
             set_sub_delay_internal(offset)
             local label = string.format("Auto-Sync: %+.2fs (refined)", offset)
@@ -1258,6 +1368,7 @@ local function reset_for_new_track(force_resync)
     state.drift_ref_d = nil
     state.user_overrode = false
     state.vad_locked = false
+    state.vad_locked_r = -1.0
     state.cache_key = nil
     set_status("")
 

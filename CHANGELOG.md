@@ -2,6 +2,12 @@
 
 Going forward, `alder-windows` ships batched, changelogged releases instead of micro-releases.
 
+## v1.0.44 — High-Precision Auto-Subtitle Sync Upgrade
+- **Fixed 5.1 surround Audio-VAD math** (replaced negative-dB subtraction with dominance penalty so quiet dialogue isn't inverted to max speech) and added `audio-out-delay` compensation.
+- **50ms Audio-VAD resolution** with speech-onset flux emphasis, onset-weighted subtitle templates, parabolic sub-bin interpolation, and 2-stage progressive refinement.
+- **Removed destructive cue subsampling** in reference subtitle sync (`smi.rs`), widened search range to `±360s`, added speech-onset-weighted F1 + weighted-median onset residual polish (`±10ms`), and lowered dead-zone threshold to `80ms`.
+- **Silent cache v2 & live verification:** Invalidated stale cached offsets (`sub_autosync_cache_v2.json`) and allowed live embedded cues to refine cached locks silently.
+
 ## v1.0.43 — Security, CI & Localization Polish
 - Replaced `"csp": null` in `src-tauri/tauri.conf.json` with an explicit Tauri v2 Content Security Policy.
 - Added searchable **Metadata Language** dropdown (`MetadataLanguageDropdown.tsx`) with ~45 BCP-47 locales.
