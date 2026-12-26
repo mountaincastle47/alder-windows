@@ -14,6 +14,7 @@ import {
   Sparkles,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { parseLangPrefs } from "../services/languages";
 import { desktopApi, mpvApi } from "../services/mpv";
@@ -25,7 +26,15 @@ import {
   pickBestReferenceSubtitle,
   rankSubtitleCandidates,
 } from "../services/stremio";
-import { findActiveSkippableMarker } from "../services/timelineMarkers";
+import {
+  createSkipPromptState,
+  dismissSkipPrompt,
+  findActiveSkippableMarker,
+  NEXT_EP_PROMPT_DURATION_MS,
+  resetSkipPromptOnSeek,
+  SKIP_PROMPT_DURATION_MS,
+  stepSkipPrompt,
+} from "../services/timelineMarkers";
 import type {
   AddonSubtitle,
   Anime4KPreset,
@@ -346,6 +355,61 @@ export const PlayerOverlay: React.FC<Props> = ({
     [markers, timePos]
   );
 
+  const skipPromptStateRef = useRef(createSkipPromptState());
+  const prevTimePosRef = useRef(timePos);
+  const [showActiveSkipPill, setShowActiveSkipPill] = useState(false);
+  const [showNextEpPill, setShowNextEpPill] = useState(false);
+
+  const activeSkipKey = activeSkip ? `${activeSkip.type}:${activeSkip.timeMs}` : null;
+  const nextEpCandidate =
+    !activeSkip && !notifySkipText && Boolean(onNextEpisode) && duration > 60 && duration - timePos < 45;
+  const nextEpKey = nextEpCandidate ? `next_ep:${videoId || title}` : null;
+
+  useEffect(() => {
+    resetSkipPromptOnSeek(skipPromptStateRef.current);
+    setShowActiveSkipPill(false);
+    setShowNextEpPill(false);
+    prevTimePosRef.current = timePos;
+  }, [videoId, title]);
+
+  useEffect(() => {
+    if (Math.abs(timePos - prevTimePosRef.current) > 2.5) {
+      resetSkipPromptOnSeek(skipPromptStateRef.current);
+    }
+    prevTimePosRef.current = timePos;
+  }, [timePos]);
+
+  useEffect(() => {
+    const state = skipPromptStateRef.current;
+    const targetKey = activeSkipKey || nextEpKey;
+    const targetDuration = activeSkipKey ? SKIP_PROMPT_DURATION_MS : NEXT_EP_PROMPT_DURATION_MS;
+    const targetKind = activeSkipKey ? "skip" : nextEpKey ? "next_ep" : "none";
+
+    const update = () => {
+      const visible = stepSkipPrompt(state, targetKey, !paused, Date.now(), targetDuration);
+      setShowActiveSkipPill(targetKind === "skip" && visible);
+      setShowNextEpPill(targetKind === "next_ep" && visible);
+      if (targetKind === "skip" && !visible && activeSkipKey && state.dismissedKeys.has(activeSkipKey)) {
+        mpvApi.command(["script-message", "dismiss-skip-overlay"]).catch(() => {});
+      }
+    };
+
+    update();
+    if (!targetKey || state.dismissedKeys.has(targetKey)) return;
+    const id = window.setInterval(update, 250);
+    return () => window.clearInterval(id);
+  }, [activeSkipKey, nextEpKey, paused]);
+
+  const handleDismissSkipPrompt = () => {
+    const key = activeSkipKey || nextEpKey;
+    if (key) dismissSkipPrompt(skipPromptStateRef.current, key);
+    setShowActiveSkipPill(false);
+    setShowNextEpPill(false);
+    if (notifySkipText || activeSkipKey) {
+      mpvApi.command(["script-message", "dismiss-skip-overlay"]).catch(() => {});
+    }
+  };
+
   const rtxUi = useMemo(() => {
     if (rtxVsrActive) {
       return {
@@ -462,14 +526,16 @@ export const PlayerOverlay: React.FC<Props> = ({
         mpvApi.command(["seek", String(activeSkip.endMs / 1000), "absolute"]);
       } else if (e.code === "Escape" || e.key === "Escape") {
         if (drawer !== "none") setDrawer("none");
-        else if (isFullscreen) onToggleFullscreen();
+        else if (showActiveSkipPill || Boolean(!activeSkip && notifySkipText) || showNextEpPill) {
+          handleDismissSkipPrompt();
+        } else if (isFullscreen) onToggleFullscreen();
       } else if (e.shiftKey && (e.code === "KeyR" || key === "r")) {
         mpvApi.toggleRtxVsr();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [drawer, isFullscreen, volume, streams.length, activeSkip, onToggleFullscreen]);
+  }, [drawer, isFullscreen, volume, streams.length, activeSkip, showActiveSkipPill, notifySkipText, showNextEpPill, onToggleFullscreen]);
 
   const etaStr = useMemo(() => {
     if (!duration || duration <= timePos) return "";
@@ -589,37 +655,88 @@ export const PlayerOverlay: React.FC<Props> = ({
       )}
 
       {/* Skip Intro / Recap Pill */}
-      {activeSkip && activeSkip.endMs && (
-        <button
-          className="skip-pill"
-          onClick={() => mpvApi.command(["seek", String(activeSkip.endMs! / 1000), "absolute"])}
-        >
-          <FastForward size={16} />
-          Skip {activeSkip.title}
-        </button>
+      {showActiveSkipPill && activeSkip && activeSkip.endMs && (
+        <div className="skip-pill-wrap">
+          <button
+            className="skip-pill"
+            onClick={() => {
+              handleDismissSkipPrompt();
+              mpvApi.command(["seek", String(activeSkip.endMs! / 1000), "absolute"]);
+            }}
+          >
+            <FastForward size={16} />
+            Skip {activeSkip.title}
+          </button>
+          <button
+            className="skip-pill-dismiss"
+            aria-label="Dismiss skip prompt"
+            title="Dismiss (Esc)"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDismissSkipPrompt();
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
       )}
 
       {!activeSkip && notifySkipText && (
-        <button
-          className="skip-pill"
-          onClick={() => mpvApi.command(["script-message", "perform-skip"])}
-          title="Press Tab to skip (works for unregistered intros/outros too)"
-        >
-          <FastForward size={16} />
-          <span>{notifySkipText}</span>
-          {notifySkipHint && (
-            <span style={{ fontSize: 11.5, opacity: 0.72, fontWeight: 500 }}>
-              · {notifySkipHint}
-            </span>
-          )}
-        </button>
+        <div className="skip-pill-wrap">
+          <button
+            className="skip-pill"
+            onClick={() => {
+              handleDismissSkipPrompt();
+              mpvApi.command(["script-message", "perform-skip"]);
+            }}
+            title="Press Tab to skip (works for unregistered intros/outros too)"
+          >
+            <FastForward size={16} />
+            <span>{notifySkipText}</span>
+            {notifySkipHint && (
+              <span style={{ fontSize: 11.5, opacity: 0.72, fontWeight: 500 }}>
+                · {notifySkipHint}
+              </span>
+            )}
+          </button>
+          <button
+            className="skip-pill-dismiss"
+            aria-label="Dismiss skip prompt"
+            title="Dismiss (Esc)"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDismissSkipPrompt();
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
       )}
 
-      {!activeSkip && onNextEpisode && duration > 60 && duration - timePos < 45 && (
-        <button className="skip-pill" onClick={onNextEpisode}>
-          <FastForward size={16} />
-          Next Episode
-        </button>
+      {showNextEpPill && onNextEpisode && (
+        <div className="skip-pill-wrap">
+          <button
+            className="skip-pill"
+            onClick={() => {
+              handleDismissSkipPrompt();
+              onNextEpisode();
+            }}
+          >
+            <FastForward size={16} />
+            Next Episode
+          </button>
+          <button
+            className="skip-pill-dismiss"
+            aria-label="Dismiss next episode prompt"
+            title="Dismiss (Esc)"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDismissSkipPrompt();
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
       )}
 
       {/* Audio / Video / Sources Drawers */}

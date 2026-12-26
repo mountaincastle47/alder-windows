@@ -720,11 +720,16 @@ html.playing-video #root {
   transition: opacity 0.22s ease;
 }
 
-.skip-pill {
+.skip-pill-wrap {
   position: fixed;
   right: 36px;
   bottom: 126px;
   z-index: 110;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.skip-pill {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -741,6 +746,22 @@ html.playing-video #root {
 .skip-pill:hover {
   background: #ffffff;
   transform: scale(1.03);
+}
+.skip-pill-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(14, 16, 21, 0.85);
+  color: #f3f4f7;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+.skip-pill-dismiss:hover {
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .timeline-track {

@@ -3,7 +3,19 @@ import { TtlCache } from "./cache";
 import { compareSemver } from "./updater";
 import { findMetadataLanguage, formatMetadataLanguageLabel } from "./languages";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
-import { autoOutroWindowMs, findActiveSkippableMarker, mergeTimelineMarkers, shouldAutoSkipIntro, shouldAutoSkipOutro } from "./timelineMarkers";
+import {
+  autoOutroWindowMs,
+  createSkipPromptState,
+  dismissSkipPrompt,
+  findActiveSkippableMarker,
+  mergeTimelineMarkers,
+  NEXT_EP_PROMPT_DURATION_MS,
+  resetSkipPromptOnSeek,
+  shouldAutoSkipIntro,
+  shouldAutoSkipOutro,
+  SKIP_PROMPT_DURATION_MS,
+  stepSkipPrompt,
+} from "./timelineMarkers";
 import {
   DEFAULT_RPDB_KEY,
   filterShownRatings,
@@ -861,5 +873,42 @@ describe("Metadata Language Helpers", () => {
     expect(findMetadataLanguage("fr_FR")?.tag).toBe("fr-FR");
     expect(formatMetadataLanguageLabel("en-US")).toBe("English (US) (en-US)");
     expect(formatMetadataLanguageLabel("es-ES")).toBe("Spanish (Spain) (es-ES)");
+  });
+});
+
+describe("Skip Prompt Auto-Hide & Dismissal", () => {
+  it("auto-hides skip prompts after 6s of active playback and freezes countdown while paused", () => {
+    const s = createSkipPromptState();
+    expect(SKIP_PROMPT_DURATION_MS).toBe(6_000);
+    expect(NEXT_EP_PROMPT_DURATION_MS).toBe(8_000);
+
+    expect(stepSkipPrompt(s, "intro:1000", true, 0)).toBe(true);
+    for (let t = 1000; t <= 5000; t += 1000) {
+      expect(stepSkipPrompt(s, "intro:1000", true, t)).toBe(true);
+    }
+    // Paused for 10s should not advance elapsed time
+    for (let t = 6000; t <= 15000; t += 1000) {
+      expect(stepSkipPrompt(s, "intro:1000", false, t)).toBe(true);
+    }
+    // One more second of playback hits 6000ms and hides
+    expect(stepSkipPrompt(s, "intro:1000", true, 16000)).toBe(false);
+    // Does not re-pop for the same segment
+    expect(stepSkipPrompt(s, "intro:1000", true, 17000)).toBe(false);
+  });
+
+  it("auto-hides next-episode prompts after 8s, supports manual dismiss, and resets on seek", () => {
+    const s = createSkipPromptState();
+    expect(stepSkipPrompt(s, "next_ep:ep1", true, 0, NEXT_EP_PROMPT_DURATION_MS)).toBe(true);
+    for (let t = 1000; t <= 7000; t += 1000) {
+      expect(stepSkipPrompt(s, "next_ep:ep1", true, t, NEXT_EP_PROMPT_DURATION_MS)).toBe(true);
+    }
+    expect(stepSkipPrompt(s, "next_ep:ep1", true, 8000, NEXT_EP_PROMPT_DURATION_MS)).toBe(false);
+
+    expect(stepSkipPrompt(s, "intro:2000", true, 9000)).toBe(true);
+    dismissSkipPrompt(s, "intro:2000");
+    expect(stepSkipPrompt(s, "intro:2000", true, 10000)).toBe(false);
+
+    resetSkipPromptOnSeek(s);
+    expect(stepSkipPrompt(s, "intro:2000", true, 11000)).toBe(true);
   });
 });

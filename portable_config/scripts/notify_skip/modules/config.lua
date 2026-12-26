@@ -18,8 +18,8 @@ M.opts = {
     silencedetect_args = "n=-45dB:d=0.5",
     show_notification = true,
     enable_filter_notifications = false,
-    notification_duration = 30,
-    filters_notification_duration = 5,
+    notification_duration = 6,
+    filters_notification_duration = 4,
     min_skip_duration = 10,
     intro_length_check = 200,
 
@@ -49,7 +49,7 @@ M.CONSTANTS = {
     COMMON_INTRO_LENGTH = 110,    -- Chapters ≤110s are likely pure intros (no cold open)
     MIN_INTRO_LENGTH = 30,        -- Chapters must be ≥30s to avoid title cards
     PREVIEW_MAX_LENGTH = 30,      -- Preview chapters typically 25-30s
-    CONFIRMATION_TIMEOUT = 5,     -- Seconds to wait for second Tab to confirm skip
+    CONFIRMATION_TIMEOUT = 4,     -- Seconds to wait for second Tab to confirm skip
     
     -- Dynamic window percentages (series only)
     INTRO_WINDOW_PERCENT = 0.20,  -- 20% of duration for intro window

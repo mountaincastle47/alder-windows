@@ -32,8 +32,10 @@ M.detection_state = {
 -- UI state
 M.ui_state = {
     overlay_timer = nil,            -- Timer for auto-hiding overlay
+    overlay_elapsed = 0,            -- Elapsed active-playback seconds for pause-aware prompt timer
     notification_cooldown_timer = nil,  -- Timer for anti-spam cooldown after notification
     chapter_debounce_timer = nil,   -- Timer for debouncing chapter entry notifications
+    dismissed_chapter_keys = {},    -- Chapters already auto-hidden or manually dismissed since last seek
 }
 
 -- Filter observers (MPV property observers)
@@ -116,6 +118,8 @@ function M.reset_all()
         M.ui_state.overlay_timer:kill()
         M.ui_state.overlay_timer = nil
     end
+    M.ui_state.overlay_elapsed = 0
+    M.ui_state.dismissed_chapter_keys = {}
     if M.ui_state.notification_cooldown_timer then
         M.ui_state.notification_cooldown_timer:kill()
         M.ui_state.notification_cooldown_timer = nil

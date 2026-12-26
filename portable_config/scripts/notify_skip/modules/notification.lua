@@ -29,6 +29,7 @@ function M.hide_skip_overlay()
         state.ui_state.overlay_timer:kill()
         state.ui_state.overlay_timer = nil
     end
+    state.ui_state.overlay_elapsed = 0
     -- Hide the interactive button
     if M.skip_button then
         M.skip_button:hide()
@@ -53,7 +54,21 @@ function M.show_skip_overlay(message, duration, is_prompt, hint_text)
     mp.set_property("user-data/notify-skip-hint", hint_text or (is_prompt and "Press TAB" or ""))
 
     if display_duration > 0 then
-        state.ui_state.overlay_timer = mp.add_timeout(display_duration, M.hide_skip_overlay)
+        if is_prompt and not state.skip_state.awaiting_confirmation then
+            -- Pause-aware countdown: only count seconds while video is actively playing
+            state.ui_state.overlay_elapsed = 0
+            local step = 0.25
+            state.ui_state.overlay_timer = mp.add_periodic_timer(step, function()
+                if not mp.get_property_bool("pause", false) then
+                    state.ui_state.overlay_elapsed = (state.ui_state.overlay_elapsed or 0) + step
+                    if state.ui_state.overlay_elapsed >= display_duration then
+                        M.hide_skip_overlay()
+                    end
+                end
+            end)
+        else
+            state.ui_state.overlay_timer = mp.add_timeout(display_duration, M.hide_skip_overlay)
+        end
     end
 end
 

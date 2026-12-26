@@ -333,11 +333,14 @@ local function check_skippable_chapter_notifications(time)
             notification.hide_skip_overlay()
             return
         end
+        if state.ui_state.dismissed_chapter_keys and state.ui_state.dismissed_chapter_keys[new_key] then
+            return
+        end
         local display = virtual_category_names[active.category] or
             active.category:gsub("^%l", string.upper)
         mp.msg.info(string.format("Skippable chapter notification: Skip %s", display))
-        -- Pass duration = 0 so the notification stays visible as long as playhead is inside segment
-        notification.show_skip_overlay("Skip " .. display, 0, true)
+        state.ui_state.dismissed_chapter_keys[new_key] = true
+        notification.show_skip_overlay("Skip " .. display, config.opts.notification_duration, true)
     else
         -- Exited skippable range: hide overlay
         notification.hide_skip_overlay()
@@ -517,6 +520,7 @@ end
 local function on_seek()
     notification.hide_skip_overlay()
     active_skippable_chapter_key = nil
+    state.ui_state.dismissed_chapter_keys = {}
     notification.start_notification_cooldown()
 
     -- Set seeking flag to prevent corrupted filter metadata processing
@@ -585,6 +589,14 @@ mp.add_key_binding('Tab', 'perform_skip', skip_executor.perform_skip)
 -- Allow the web overlay to trigger skip (mouse clicks can't reach mpv directly)
 mp.register_script_message("perform-skip", skip_executor.perform_skip)
 
+-- Allow the web overlay to dismiss the active skip prompt without exiting the player
+mp.register_script_message("dismiss-skip-overlay", function()
+    if active_skippable_chapter_key then
+        state.ui_state.dismissed_chapter_keys[active_skippable_chapter_key] = true
+    end
+    notification.hide_skip_overlay()
+end)
+
 -- Handler for content metadata from mpv-bridge.js
 mp.register_script_message("content-metadata", function(json)
     local data = utils.parse_json(json)
@@ -605,6 +617,7 @@ mp.register_script_message("content-metadata", function(json)
     if episode_changed then
         state.chapter_cache.introdb_segments = nil
         active_skippable_chapter_key = nil
+        state.ui_state.dismissed_chapter_keys = {}
     end
 
     -- Store content metadata

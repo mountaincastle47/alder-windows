@@ -2,6 +2,12 @@
 
 Going forward, `alder-windows` ships batched, changelogged releases instead of micro-releases.
 
+## v1.0.45 — Skip Intro / Outro / Next Episode Auto-Hide & Dismissal
+- **Auto-hide skip prompts after 6s** (pause-aware) in both `notify_skip.lua` and React `PlayerOverlay`, eliminating persistent pills that stayed on screen for the entire intro/outro.
+- **Auto-hide Next Episode pill after 8s** without blocking end-of-episode autoplay, with mutual exclusion so skip and next-episode pills never overlap.
+- **Instant dismissal & Tab preserved:** Added `×` dismiss button and `Escape` dismissal (without exiting fullscreen); pressing `Tab` inside the segment still skips even after the pill hides.
+- **Seek resets dismissal:** Seeking back into an intro/outro re-offers the prompt cleanly.
+
 ## v1.0.44 — High-Precision Auto-Subtitle Sync Upgrade
 - **Fixed 5.1 surround Audio-VAD math** (replaced negative-dB subtraction with dominance penalty so quiet dialogue isn't inverted to max speech) and added `audio-out-delay` compensation.
 - **50ms Audio-VAD resolution** with speech-onset flux emphasis, onset-weighted subtitle templates, parabolic sub-bin interpolation, and 2-stage progressive refinement.
