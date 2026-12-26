@@ -310,6 +310,29 @@ fn parse_content_range_total(header_val: &str) -> Option<u64> {
     total_str.trim().parse::<u64>().ok()
 }
 
+fn shared_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(2500))
+            .timeout(std::time::Duration::from_secs(5))
+            .pool_max_idle_per_host(8)
+            .user_agent("Alder/1.0")
+            .build()
+            .expect("failed to build shared HTTP client")
+    })
+}
+
+fn subsample_cues(cues: &[(i64, i64)], max_cues: usize) -> Vec<(i64, i64)> {
+    if cues.len() <= max_cues {
+        return cues.to_vec();
+    }
+    let step = (cues.len() as f64) / (max_cues as f64);
+    (0..max_cues)
+        .map(|i| cues[((i as f64) * step) as usize])
+        .collect()
+}
+
 #[tauri::command]
 pub async fn compute_opensubtitles_hash(
     url: String,
@@ -318,13 +341,10 @@ pub async fn compute_opensubtitles_hash(
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Ok(None);
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(4))
-        .user_agent("Alder/1.0")
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = shared_http_client();
 
     let apply_headers = |mut req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        req = req.timeout(std::time::Duration::from_secs(2));
         if let Some(ref hs) = headers {
             for h in hs {
                 if let Some((k, v)) = h.split_once(':') {
@@ -665,6 +685,31 @@ fn merge_intervals_ms(mut intervals: Vec<(i64, i64)>) -> (Vec<(i64, i64)>, i64) 
     (out, total)
 }
 
+fn merge_sorted_intervals_ms(intervals: &[(i64, i64)], offset_ms: i64) -> (Vec<(i64, i64)>, i64) {
+    if intervals.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let mut out: Vec<(i64, i64)> = Vec::with_capacity(intervals.len());
+    let mut cur_s = intervals[0].0 + offset_ms;
+    let mut cur_e = intervals[0].1 + offset_ms;
+    for &(rs, re) in &intervals[1..] {
+        let s = rs + offset_ms;
+        let e = re + offset_ms;
+        if s <= cur_e + 20 {
+            if e > cur_e {
+                cur_e = e;
+            }
+        } else {
+            out.push((cur_s, cur_e));
+            cur_s = s;
+            cur_e = e;
+        }
+    }
+    out.push((cur_s, cur_e));
+    let total: i64 = out.iter().map(|&(s, e)| e - s).sum();
+    (out, total)
+}
+
 fn speech_f1_score_ms(
     ref_merged: &[(i64, i64)],
     ref_total: i64,
@@ -675,11 +720,7 @@ fn speech_f1_score_ms(
     if ref_merged.is_empty() || target_scaled.is_empty() {
         return (0.0, 0.0);
     }
-    let shifted: Vec<(i64, i64)> = target_scaled
-        .iter()
-        .map(|&(s, e)| (s + offset_ms, e + offset_ms))
-        .collect();
-    let (t_merged, t_total) = merge_intervals_ms(shifted);
+    let (t_merged, t_total) = merge_sorted_intervals_ms(target_scaled, offset_ms);
 
     let mut overlap = 0i64;
     let (mut i, mut j) = (0usize, 0usize);
@@ -722,11 +763,13 @@ fn speech_f1_score_ms(
 /// across PAL/NTSC framerate ratios and offsets in [-180s, +180s] using a two-stage
 /// Multi-Anchor Vote Histogram + Continuous Speech-Interval F1 matcher.
 pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Option<(f64, i64, String)> {
-    let t_cues = collect_cue_intervals_ms(target_text);
-    let r_cues = collect_cue_intervals_ms(ref_text);
-    if t_cues.len() < 8 || r_cues.len() < 8 {
+    let t_raw = collect_cue_intervals_ms(target_text);
+    let r_raw = collect_cue_intervals_ms(ref_text);
+    if t_raw.len() < 8 || r_raw.len() < 8 {
         return None;
     }
+    let t_cues = subsample_cues(&t_raw, 450);
+    let r_cues = subsample_cues(&r_raw, 450);
 
     let (r_merged, r_total) = merge_intervals_ms(r_cues.clone());
     if r_total < 4_000 {
@@ -818,13 +861,14 @@ pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Opt
             candidates.push(0);
         }
 
-        let mut scale_evals: Vec<(i64, f64, f64)> = Vec::new();
+        // Coarse-to-fine candidate evaluation: 100ms sweep -> top 2 at 25ms -> winner at 10ms
+        let mut coarse_evals: Vec<(i64, f64, f64)> = Vec::with_capacity(candidates.len());
         for cand in candidates {
             let mut loc_best_sc = -1.0f64;
             let mut loc_best_f1 = 0.0f64;
             let mut loc_best_d = cand;
-            for step in -8..=8 {
-                let d = cand + step * 50;
+            for step in -3..=3 {
+                let d = cand + step * 100;
                 let (sc, f1) = speech_f1_score_ms(&r_merged, r_total, &r_starts, &t_scaled, d);
                 if sc > loc_best_sc {
                     loc_best_sc = sc;
@@ -832,21 +876,43 @@ pub fn auto_sync_srt_against_reference(target_text: &str, ref_text: &str) -> Opt
                     loc_best_d = d;
                 }
             }
-            // Fine 10ms polish
-            let base = loc_best_d;
-            for step in -4..=4 {
-                let d = base + step * 10;
-                let (sc, f1) = speech_f1_score_ms(&r_merged, r_total, &r_starts, &t_scaled, d);
-                if sc > loc_best_sc {
-                    loc_best_sc = sc;
-                    loc_best_f1 = f1;
-                    loc_best_d = d;
-                }
-            }
-            scale_evals.push((loc_best_d, loc_best_sc, loc_best_f1));
+            coarse_evals.push((loc_best_d, loc_best_sc, loc_best_f1));
         }
 
+        coarse_evals.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let mut scale_evals: Vec<(i64, f64, f64)> = Vec::with_capacity(coarse_evals.len());
+        for (idx, &(cd, csc, cf1)) in coarse_evals.iter().enumerate() {
+            if idx < 2 {
+                let mut loc_best_sc = csc;
+                let mut loc_best_f1 = cf1;
+                let mut loc_best_d = cd;
+                for step in -3..=3 {
+                    let d = cd + step * 25;
+                    let (sc, f1) = speech_f1_score_ms(&r_merged, r_total, &r_starts, &t_scaled, d);
+                    if sc > loc_best_sc {
+                        loc_best_sc = sc;
+                        loc_best_f1 = f1;
+                        loc_best_d = d;
+                    }
+                }
+                scale_evals.push((loc_best_d, loc_best_sc, loc_best_f1));
+            } else {
+                scale_evals.push((cd, csc, cf1));
+            }
+        }
         scale_evals.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some((top_d, top_sc, top_f1)) = scale_evals.first_mut() {
+            let base = *top_d;
+            for step in -2..=2 {
+                let d = base + step * 10;
+                let (sc, f1) = speech_f1_score_ms(&r_merged, r_total, &r_starts, &t_scaled, d);
+                if sc > *top_sc {
+                    *top_sc = sc;
+                    *top_f1 = f1;
+                    *top_d = d;
+                }
+            }
+        }
         if let Some(&(top_d, top_sc, top_f1)) = scale_evals.first() {
             let runner_up = scale_evals
                 .iter()
@@ -1003,41 +1069,63 @@ pub async fn fetch_and_verify_subtitle(
     reference_url: Option<String>,
     lang: Option<String>,
 ) -> Result<VerifiedSubtitleResult, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent("Alder/1.0")
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-
+    let client = shared_http_client();
     let (raw_url, senc_hint) = crate::charset::raw_subtitle_url(&url);
 
-    let fetch_bytes = |target: &str| {
-        let c = client.clone();
-        let t = target.to_owned();
-        async move {
-            let resp = c
-                .get(&t)
-                .send()
-                .await
-                .map_err(|e| format!("Subtitle download failed: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("Subtitle HTTP {}", resp.status()));
+    let fetch_bytes = |target: String, timeout_ms: u64| async move {
+        let resp = client
+            .get(&target)
+            .timeout(std::time::Duration::from_millis(timeout_ms))
+            .send()
+            .await
+            .map_err(|e| format!("Subtitle download failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Subtitle HTTP {}", resp.status()));
+        }
+        resp.bytes()
+            .await
+            .map_err(|e| format!("Failed reading subtitle bytes: {e}"))
+    };
+
+    let ref_target = reference_url
+        .as_deref()
+        .filter(|ru| *ru != url)
+        .map(|ru| {
+            let (ref_raw, ref_hint) = crate::charset::raw_subtitle_url(ru);
+            (ru.to_owned(), ref_raw, ref_hint)
+        });
+
+    // Download target and optional reference concurrently with lazy fallback
+    let target_fut = async {
+        if raw_url != url {
+            match fetch_bytes(raw_url.clone(), 5000).await {
+                Ok(b) => Ok((b, true)),
+                Err(_) => fetch_bytes(url.clone(), 5000).await.map(|b| (b, false)),
             }
-            resp.bytes()
-                .await
-                .map_err(|e| format!("Failed reading subtitle bytes: {e}"))
+        } else {
+            fetch_bytes(url.clone(), 5000).await.map(|b| (b, true))
         }
     };
 
-    // Always prefer untouched raw bytes when URL uses Stremio's broken `subencoding-*` transcoder
-    let (bytes, used_raw) = if raw_url != url {
-        match fetch_bytes(&raw_url).await {
-            Ok(b) => (b, true),
-            Err(_) => (fetch_bytes(&url).await?, false),
+    let ref_fut = async {
+        match ref_target {
+            Some((orig, raw, hint)) => {
+                let bytes_opt = if raw != orig {
+                    match fetch_bytes(raw, 3000).await {
+                        Ok(b) => Some(b),
+                        Err(_) => fetch_bytes(orig, 3000).await.ok(),
+                    }
+                } else {
+                    fetch_bytes(orig, 3000).await.ok()
+                };
+                bytes_opt.map(|b| (b, hint))
+            }
+            None => None,
         }
-    } else {
-        (fetch_bytes(&url).await?, true)
     };
+
+    let (target_res, ref_res) = tokio::join!(target_fut, ref_fut);
+    let (bytes, used_raw) = target_res?;
 
     let (ext, mut normalized, cue_count, mut resync_note) = verify_and_resync_subtitle_bytes_lang(
         &bytes,
@@ -1049,7 +1137,7 @@ pub async fn fetch_and_verify_subtitle(
     )?;
 
     if !used_raw && raw_url != url && crate::charset::text_looks_corrupted(&normalized, lang.as_deref()) {
-        if let Ok(raw_bytes) = fetch_bytes(&raw_url).await {
+        if let Ok(raw_bytes) = fetch_bytes(raw_url.clone(), 5000).await {
             if let Ok(res) = verify_and_resync_subtitle_bytes_lang(
                 &raw_bytes,
                 video_duration_sec,
@@ -1065,28 +1153,18 @@ pub async fn fetch_and_verify_subtitle(
     }
 
     if (ext == "srt" || ext == "vtt") && resync_note.is_none() {
-        if let Some(ref ref_u) = reference_url {
-            if ref_u != &url {
-                let (ref_raw, ref_hint) = crate::charset::raw_subtitle_url(ref_u);
-                let ref_bytes_opt = if ref_raw != *ref_u {
-                    fetch_bytes(&ref_raw).await.ok().or(fetch_bytes(ref_u).await.ok())
-                } else {
-                    fetch_bytes(ref_u).await.ok()
-                };
-                if let Some(ref_bytes) = ref_bytes_opt {
-                    let unpacked_ref = crate::charset::unpack_subtitle_bytes(&ref_bytes);
-                    let ref_text = crate::charset::decode_subtitle_bytes_with_hint(
-                        &unpacked_ref,
-                        None,
-                        ref_hint.as_deref(),
-                    );
-                    if let Some((scale, offset_ms, note)) =
-                        auto_sync_srt_against_reference(&normalized, &ref_text)
-                    {
-                        normalized = apply_scale_and_offset(&normalized, ext == "vtt", scale, offset_ms);
-                        resync_note = Some(note);
-                    }
-                }
+        if let Some((ref_bytes, ref_hint)) = ref_res {
+            let unpacked_ref = crate::charset::unpack_subtitle_bytes(&ref_bytes);
+            let ref_text = crate::charset::decode_subtitle_bytes_with_hint(
+                &unpacked_ref,
+                None,
+                ref_hint.as_deref(),
+            );
+            if let Some((scale, offset_ms, note)) =
+                auto_sync_srt_against_reference(&normalized, &ref_text)
+            {
+                normalized = apply_scale_and_offset(&normalized, ext == "vtt", scale, offset_ms);
+                resync_note = Some(note);
             }
         }
     }
@@ -1270,5 +1348,40 @@ Hello<br>World &amp; Friends!
         let missing_blank = "1\n00:00:01,000 --> 00:00:02,000\nFirst line\n00:00:03,000 --> 00:00:04,000\nSecond line\n";
         let fixed_blank = sanitize_srt_vtt_text(missing_blank, false);
         assert!(fixed_blank.contains("First line\n\n00:00:03,000 --> 00:00:04,000\nSecond line"));
+    }
+
+    #[test]
+    fn auto_sync_large_2000_cue_benchmark_and_accuracy() {
+        let mut ref_srt = String::with_capacity(96_000);
+        let mut target_srt = String::with_capacity(96_000);
+        let mut t = 30_000u64;
+        for i in 0..2_000u64 {
+            let gap = if i % 7 == 0 { 5_500 + (i * 137) % 6_000 } else { 300 + (i * 97) % 1_700 };
+            t += gap;
+            let dur = 1_400 + (i * 193) % 2_200;
+            ref_srt.push_str(&format!(
+                "{}\n{} --> {}\nRef {i}\n\n",
+                i + 1,
+                format_srt_time(t),
+                format_srt_time(t + dur),
+            ));
+            let ts = t.saturating_sub(32_830);
+            if ts > 0 {
+                target_srt.push_str(&format!(
+                    "{}\n{} --> {}\nTarget {i}\n\n",
+                    i + 1,
+                    format_srt_time(ts),
+                    format_srt_time(ts + dur),
+                ));
+            }
+            t += dur;
+        }
+        let start = std::time::Instant::now();
+        let (scale, offset_ms, _) =
+            auto_sync_srt_against_reference(&target_srt, &ref_srt).expect("must recover +32.83s on 2000 cues");
+        let elapsed_ms = start.elapsed().as_millis();
+        assert!((scale - 1.0).abs() < 0.005);
+        assert!((offset_ms - 32_830).abs() <= 150, "offset was {offset_ms}");
+        assert!(elapsed_ms < 100, "2000-cue sync took {elapsed_ms}ms (expected <100ms)");
     }
 }

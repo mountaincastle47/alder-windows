@@ -546,7 +546,7 @@ export const App: React.FC = () => {
 
       const hashTask = Promise.race([
         desktopApi.computeOpenSubtitlesHash(target.url, target.headers).catch(() => null),
-        new Promise<null>((res) => window.setTimeout(() => res(null), 4000)),
+        new Promise<null>((res) => window.setTimeout(() => res(null), 1800)),
       ]);
       hashTask
         .then((osHash) =>

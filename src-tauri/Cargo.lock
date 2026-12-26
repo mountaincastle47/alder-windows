@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "alder-windows"
-version = "1.0.36"
+version = "1.0.37"
 dependencies = [
  "chardetng",
  "dirs 5.0.1",

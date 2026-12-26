@@ -198,7 +198,10 @@ export const PlayerOverlay: React.FC<Props> = ({
     setActiveSubLangCode(group.code);
     setSubPickerStatus(`Verifying best ${group.name} subtitle…`);
     try {
-      const fpsStr = await mpvApi.getProperty("container-fps");
+      const fpsStr = await Promise.race([
+        mpvApi.getProperty("container-fps").catch(() => null),
+        new Promise<null>((res) => window.setTimeout(() => res(null), 250)),
+      ]);
       const videoFps = fpsStr ? parseFloat(fpsStr) : undefined;
       const ranked = rankSubtitleCandidates(group.candidates, {
         releaseText: streamReleaseText,
@@ -215,6 +218,7 @@ export const PlayerOverlay: React.FC<Props> = ({
         try {
           const refSub = pickBestReferenceSubtitle(addonSubtitles, candidate.url, {
             releaseText: streamReleaseText,
+            videoId,
             videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
           });
           const verified = await desktopApi.fetchAndVerifySubtitle(
