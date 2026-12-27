@@ -12,10 +12,19 @@ import {
   RotateCw,
   SlidersHorizontal,
   Sparkles,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
+import { VolumeIcon } from "./VolumeIcon";
+import {
+  clampVolume,
+  formatVolumeBarLabel,
+  formatVolumeHudLabel,
+  getVolumeTier,
+  MAX_VOLUME,
+  VOLUME_HUD_DURATION_MS,
+  VOLUME_STEP,
+  volumeFillPercent,
+} from "../services/volume";
 import { parseLangPrefs } from "../services/languages";
 import { desktopApi, mpvApi } from "../services/mpv";
 import {
@@ -172,7 +181,49 @@ export const PlayerOverlay: React.FC<Props> = ({
   };
   const [now, setNow] = useState(() => new Date());
   const hideTimer = useRef<number | undefined>(undefined);
+  const volumeHudTimerRef = useRef<number | undefined>(undefined);
+  const [volumeHud, setVolumeHud] = useState<{ volume: number; muted: boolean; visible: boolean }>({
+    volume: 100,
+    muted: false,
+    visible: false,
+  });
   const lastThumbRef = useRef(0);
+
+  const showVolumeHud = (nextVol: number, nextMuted: boolean) => {
+    setVolumeHud({
+      volume: clampVolume(nextVol, MAX_VOLUME),
+      muted: nextMuted,
+      visible: true,
+    });
+    if (volumeHudTimerRef.current) window.clearTimeout(volumeHudTimerRef.current);
+    volumeHudTimerRef.current = window.setTimeout(() => {
+      setVolumeHud((prev) => ({ ...prev, visible: false }));
+    }, VOLUME_HUD_DURATION_MS);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (volumeHudTimerRef.current) window.clearTimeout(volumeHudTimerRef.current);
+    };
+  }, []);
+
+  const changeVolumeBy = (delta: number) => {
+    const next = clampVolume(volume + delta, MAX_VOLUME);
+    if (muted && delta > 0) {
+      mpvApi.setProperty("mute", "no");
+      mpvApi.setProperty("volume", String(next));
+      showVolumeHud(next, false);
+    } else {
+      mpvApi.setProperty("volume", String(next));
+      showVolumeHud(next, next === 0 ? true : muted);
+    }
+  };
+
+  const toggleMuteWithHud = () => {
+    const nextMuted = !muted;
+    mpvApi.command(["cycle", "mute"]);
+    showVolumeHud(volume, nextMuted);
+  };
 
   const langGroups = useMemo(
     () => groupSubtitlesByLanguage(addonSubtitles, settings.subLangs),
@@ -474,6 +525,26 @@ export const PlayerOverlay: React.FC<Props> = ({
       ) {
         return;
       }
+      // Volume & Mute update the centered Volume HUD without waking the full player controls
+      if (!e.shiftKey && (e.code === "ArrowUp" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        changeVolumeBy(VOLUME_STEP);
+        return;
+      }
+      if (!e.shiftKey && (e.code === "ArrowDown" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        changeVolumeBy(-VOLUME_STEP);
+        return;
+      }
+      if (e.code === "KeyM" || key === "m") {
+        if (e.repeat) {
+          e.preventDefault();
+          return;
+        }
+        e.preventDefault();
+        toggleMuteWithHud();
+        return;
+      }
       bumpHud();
       if (e.repeat && (e.code === "Tab" || e.key === "Tab" || e.code === "Enter" || e.key === "Enter" || e.code === "Space" || e.key === " " || e.code === "KeyF" || key === "f" || e.code === "Escape" || key === "Escape")) {
         e.preventDefault();
@@ -486,22 +557,12 @@ export const PlayerOverlay: React.FC<Props> = ({
         mpvApi.command(["seek", e.shiftKey ? "-30" : "-10", "relative"]);
       } else if (e.code === "ArrowRight" || e.key === "ArrowRight" || e.code === "KeyL" || key === "l") {
         mpvApi.command(["seek", e.shiftKey ? "30" : "10", "relative"]);
-      } else if (e.code === "ArrowUp" || e.key === "ArrowUp") {
+      } else if (e.shiftKey && (e.code === "ArrowUp" || e.key === "ArrowUp")) {
         e.preventDefault();
-        if (e.shiftKey) {
-          setSubtitlePos(subPos - 2);
-        } else {
-          mpvApi.setProperty("volume", String(Math.min(150, Math.round(volume + 5))));
-        }
-      } else if (e.code === "ArrowDown" || e.key === "ArrowDown") {
+        setSubtitlePos(subPos - 2);
+      } else if (e.shiftKey && (e.code === "ArrowDown" || e.key === "ArrowDown")) {
         e.preventDefault();
-        if (e.shiftKey) {
-          setSubtitlePos(subPos + 2);
-        } else {
-          mpvApi.setProperty("volume", String(Math.max(0, Math.round(volume - 5))));
-        }
-      } else if (e.code === "KeyM" || key === "m") {
-        mpvApi.command(["cycle", "mute"]);
+        setSubtitlePos(subPos + 2);
       } else if (e.code === "KeyF" || key === "f") {
         onToggleFullscreen();
       } else if (e.altKey && (e.code === "KeyP" || key === "p")) {
@@ -535,7 +596,7 @@ export const PlayerOverlay: React.FC<Props> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [drawer, isFullscreen, volume, streams.length, activeSkip, showActiveSkipPill, notifySkipText, showNextEpPill, onToggleFullscreen]);
+  }, [drawer, isFullscreen, volume, muted, subPos, streams.length, activeSkip, showActiveSkipPill, notifySkipText, showNextEpPill, onToggleFullscreen]);
 
   const etaStr = useMemo(() => {
     if (!duration || duration <= timePos) return "";
@@ -565,6 +626,13 @@ export const PlayerOverlay: React.FC<Props> = ({
     <div
       className={`player-overlay ${!hudVisible && !paused && drawer === "none" ? "hud-hidden" : ""}`}
       onMouseMove={bumpHud}
+      onWheel={(e) => {
+        if (drawer !== "none") return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest(".player-drawer")) return;
+        e.preventDefault();
+        changeVolumeBy(e.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP);
+      }}
       onDoubleClick={(e) => {
         if (e.target === e.currentTarget) onToggleFullscreen();
       }}
@@ -619,6 +687,28 @@ export const PlayerOverlay: React.FC<Props> = ({
           >
             {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
           </button>
+        </div>
+      </div>
+
+      {/* Centered Stremio-Kai Volume HUD (visible even when player controls are hidden) */}
+      <div
+        className={`volume-hud ${volumeHud.visible ? "visible" : ""}`}
+        data-volume-tier={getVolumeTier(volumeHud.volume, volumeHud.muted)}
+        aria-live="polite"
+      >
+        <VolumeIcon volume={volumeHud.volume} muted={volumeHud.muted} size={42} />
+        <div className="volume-hud-bar">
+          <div
+            className={`volume-hud-fill ${!volumeHud.muted && volumeHud.volume > 100 ? "boost" : ""}`}
+            style={{ width: `${volumeFillPercent(volumeHud.volume, volumeHud.muted, MAX_VOLUME)}%` }}
+          />
+          <div
+            className="volume-hud-dot"
+            style={{ left: `${volumeFillPercent(volumeHud.volume, volumeHud.muted, MAX_VOLUME)}%` }}
+          />
+        </div>
+        <div className={`volume-hud-label ${!volumeHud.muted && volumeHud.volume > 100 ? "boost" : ""}`}>
+          {formatVolumeHudLabel(volumeHud.volume, volumeHud.muted)}
         </div>
       </div>
 
@@ -1399,17 +1489,42 @@ export const PlayerOverlay: React.FC<Props> = ({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <button className="nav-btn" onClick={() => mpvApi.command(["cycle", "mute"])}>
-              {muted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={150}
-              value={muted ? 0 : Math.round(volume)}
-              onChange={(e) => mpvApi.setProperty("volume", e.target.value)}
-              style={{ width: 88 }}
-            />
+            <div className="volume-control">
+              <button
+                className="nav-btn"
+                onClick={toggleMuteWithHud}
+                title={`Volume: ${formatVolumeHudLabel(volume, muted)} (M to mute)`}
+                aria-label={`Volume: ${formatVolumeHudLabel(volume, muted)}`}
+              >
+                <VolumeIcon volume={volume} muted={muted} size={19} />
+              </button>
+              <div className="volume-slider-wrap">
+                <span className="volume-unity-tick" title="100%" />
+                <input
+                  type="range"
+                  className={`volume-slider ${!muted && volume > 100 ? "boost" : ""}`}
+                  min={0}
+                  max={MAX_VOLUME}
+                  value={muted ? 0 : clampVolume(volume, MAX_VOLUME)}
+                  aria-label="Volume"
+                  style={
+                    {
+                      "--vol-pct": `${volumeFillPercent(volume, muted, MAX_VOLUME)}%`,
+                    } as React.CSSProperties
+                  }
+                  onChange={(e) => {
+                    const next = clampVolume(Number(e.target.value), MAX_VOLUME);
+                    if (muted && next > 0) {
+                      mpvApi.setProperty("mute", "no");
+                    }
+                    mpvApi.setProperty("volume", String(next));
+                  }}
+                />
+              </div>
+              <span className={`volume-pct ${!muted && volume > 100 ? "boost" : ""}`}>
+                {formatVolumeBarLabel(volume, muted)}
+              </span>
+            </div>
             <button
               className="btn-secondary"
               style={{ padding: "6px 12px", fontSize: 12.5 }}

@@ -2,6 +2,11 @@
 
 Going forward, `alder-windows` ships batched, changelogged releases instead of micro-releases.
 
+## v1.0.46 — Stremio-Kai Volume HUD, 4-State Speaker Icon & Percentage Readout
+- **Exact volume percentage readout** in the bottom player bar alongside a custom white Stremio-Kai volume slider (with unity `100%` tick and amber boost tint above `100%`).
+- **4-state dynamic speaker icon** (muted slash / 1-wave low / 2-wave medium / 3-wave high) across both bottom bar and centered HUD.
+- **Centered frosted Volume HUD** appears when adjusting volume (`Up`/`Down`/mouse wheel) or muting (`M`) even while player controls are hidden — without waking the top/bottom controls — and auto-hides after `1.1s`.
+
 ## v1.0.45 — Skip Intro / Outro / Next Episode Auto-Hide & Dismissal
 - **Auto-hide skip prompts after 6s** (pause-aware) in both `notify_skip.lua` and React `PlayerOverlay`, eliminating persistent pills that stayed on screen for the entire intro/outro.
 - **Auto-hide Next Episode pill after 8s** without blocking end-of-episode autoplay, with mutual exclusion so skip and next-episode pills never overlap.

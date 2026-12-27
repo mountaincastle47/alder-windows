@@ -2,6 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { TtlCache } from "./cache";
 import { compareSemver } from "./updater";
 import { findMetadataLanguage, formatMetadataLanguageLabel } from "./languages";
+import {
+  clampVolume,
+  formatVolumeBarLabel,
+  formatVolumeHudLabel,
+  getVolumeTier,
+  volumeFillPercent,
+} from "./volume";
 import { findLowerQualityFallback, rankStreams } from "./streamsResolver";
 import {
   autoOutroWindowMs,
@@ -910,5 +917,32 @@ describe("Skip Prompt Auto-Hide & Dismissal", () => {
 
     resetSkipPromptOnSeek(s);
     expect(stepSkipPrompt(s, "intro:2000", true, 11000)).toBe(true);
+  });
+});
+
+describe("Volume HUD & Slider Helpers", () => {
+  it("maps volume levels and mute state to the 4 Stremio-Kai icon tiers", () => {
+    expect(getVolumeTier(0, false)).toBe("muted");
+    expect(getVolumeTier(80, true)).toBe("muted");
+    expect(getVolumeTier(1, false)).toBe("low");
+    expect(getVolumeTier(33, false)).toBe("low");
+    expect(getVolumeTier(34, false)).toBe("medium");
+    expect(getVolumeTier(66, false)).toBe("medium");
+    expect(getVolumeTier(67, false)).toBe("high");
+    expect(getVolumeTier(150, false)).toBe("high");
+  });
+
+  it("clamps volume and formats HUD and bar percentage labels accurately", () => {
+    expect(clampVolume(-10)).toBe(0);
+    expect(clampVolume(200)).toBe(150);
+    expect(clampVolume(84.6)).toBe(85);
+    expect(formatVolumeHudLabel(0, false)).toBe("Muted");
+    expect(formatVolumeHudLabel(75, true)).toBe("Muted");
+    expect(formatVolumeHudLabel(125, false)).toBe("125%");
+    expect(formatVolumeBarLabel(75, true)).toBe("0%");
+    expect(formatVolumeBarLabel(100, false)).toBe("100%");
+    expect(volumeFillPercent(75, true, 150)).toBe(0);
+    expect(volumeFillPercent(75, false, 150)).toBe(50);
+    expect(volumeFillPercent(150, false, 150)).toBe(100);
   });
 });
