@@ -25,6 +25,7 @@ import {
 } from "./timelineMarkers";
 import {
   DEFAULT_RPDB_KEY,
+  DEFAULT_TMDB_KEY,
   filterShownRatings,
   parseLetterboxdFromMdblist,
   parseMdblistRatings,
@@ -944,5 +945,9 @@ describe("Volume HUD & Slider Helpers", () => {
     expect(volumeFillPercent(75, true, 150)).toBe(0);
     expect(volumeFillPercent(75, false, 150)).toBe(50);
     expect(volumeFillPercent(150, false, 150)).toBe(100);
+  });
+
+  it("exports built-in DEFAULT_TMDB_KEY fallback so metadata language works out of the box", () => {
+    expect(DEFAULT_TMDB_KEY.length).toBeGreaterThan(10);
   });
 });

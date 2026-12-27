@@ -12,6 +12,7 @@ const metaCache = new TtlCache<EnrichedMetadata>(30 * 60_000, 250);
 const animeScheduleCache = new TtlCache<MetaPreview[]>(15 * 60_000, 10);
 
 export const DEFAULT_RPDB_KEY = "t0-free-rpdb";
+export const DEFAULT_TMDB_KEY = "844dba0bfd8f3a4f3799f6130ef9e335";
 
 export async function verifyRpdbApiKey(
   apiKey: string
@@ -211,7 +212,8 @@ export async function fetchEnrichedMetadata(opts: {
   language?: string;
   isAnime?: boolean;
 }): Promise<EnrichedMetadata> {
-  const key = `${opts.imdbId}:${opts.language || "en-US"}:${!!opts.tmdbApiKey}:${!!opts.mdblistApiKey}`;
+  const effectiveTmdbKey = opts.tmdbApiKey?.trim() || DEFAULT_TMDB_KEY;
+  const key = `${opts.imdbId}:${opts.language || "en-US"}:${effectiveTmdbKey}:${!!opts.mdblistApiKey}`;
   return metaCache.getOrFetch(key, async () => {
     const result: EnrichedMetadata = {
       ratings: {},
@@ -239,18 +241,18 @@ export async function fetchEnrichedMetadata(opts: {
     }
 
     // 2. TMDB (Localized title/overview, Cast with photos, Studios & Networks)
-    if (opts.tmdbApiKey && opts.imdbId.startsWith("tt")) {
+    if (effectiveTmdbKey && opts.imdbId.startsWith("tt")) {
       tasks.push(
         (async () => {
           try {
             const lang = opts.language || "en-US";
-            const findUrl = `https://api.themoviedb.org/3/find/${encodeURIComponent(opts.imdbId)}?api_key=${encodeURIComponent(opts.tmdbApiKey!)}&external_source=imdb_id&language=${encodeURIComponent(lang)}`;
+            const findUrl = `https://api.themoviedb.org/3/find/${encodeURIComponent(opts.imdbId)}?api_key=${encodeURIComponent(effectiveTmdbKey)}&external_source=imdb_id&language=${encodeURIComponent(lang)}`;
             const found = await fetchJson<any>(findUrl, { timeoutMs: 4500 });
             const isSeries = opts.type === "series";
             const match = isSeries ? found.tv_results?.[0] : found.movie_results?.[0];
             if (!match?.id) return;
 
-            const detailUrl = `https://api.themoviedb.org/3/${isSeries ? "tv" : "movie"}/${match.id}?api_key=${encodeURIComponent(opts.tmdbApiKey!)}&language=${encodeURIComponent(lang)}&append_to_response=credits`;
+            const detailUrl = `https://api.themoviedb.org/3/${isSeries ? "tv" : "movie"}/${match.id}?api_key=${encodeURIComponent(effectiveTmdbKey)}&language=${encodeURIComponent(lang)}&append_to_response=credits`;
             const detail = await fetchJson<any>(detailUrl, { timeoutMs: 4500 });
             result.localizedTitle = detail.title || detail.name;
             result.localizedOverview = detail.overview;

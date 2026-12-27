@@ -2,6 +2,10 @@
 
 Going forward, `alder-windows` ships batched, changelogged releases instead of micro-releases.
 
+## v1.0.47 — Built-In TMDB Fallback & Metadata Language Prominence
+- Added built-in `DEFAULT_TMDB_KEY` fallback so **Metadata Language** localizes TMDB titles, overviews, and cast metadata out of the box even without a personal TMDB API key (personal key still overrides when entered).
+- Moved **Metadata Language** above API key fields in Appearance settings for immediate discoverability.
+
 ## v1.0.46 — Stremio-Kai Volume HUD, 4-State Speaker Icon & Percentage Readout
 - **Exact volume percentage readout** in the bottom player bar alongside a custom white Stremio-Kai volume slider (with unity `100%` tick and amber boost tint above `100%`).
 - **4-state dynamic speaker icon** (muted slash / 1-wave low / 2-wave medium / 3-wave high) across both bottom bar and centered HUD.

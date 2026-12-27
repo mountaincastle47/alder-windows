@@ -637,6 +637,19 @@ export const SettingsPage: React.FC<Props> = ({
 
           <div className="setting-row">
             <div>
+              <div style={{ fontWeight: 600 }}>Metadata Language</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Language used for TMDB titles, overviews, and cast metadata
+              </div>
+            </div>
+            <MetadataLanguageDropdown
+              value={s.metadataLanguage}
+              onChange={(tag) => onUpdateSettings({ metadataLanguage: tag })}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div>
               <div style={{ fontWeight: 600 }}>Poster Ratings Bar (RPDB)</div>
               <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
                 Show IMDb, Metacritic, and Rotten Tomatoes badges on every poster
@@ -814,19 +827,6 @@ export const SettingsPage: React.FC<Props> = ({
                 {verifyingMdblist ? "Verifying…" : "Verify & Save"}
               </button>
             </div>
-          </div>
-
-          <div className="setting-row">
-            <div>
-              <div style={{ fontWeight: 600 }}>Metadata Language</div>
-              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-                Language used for TMDB titles, overviews, and cast metadata
-              </div>
-            </div>
-            <MetadataLanguageDropdown
-              value={s.metadataLanguage}
-              onChange={(tag) => onUpdateSettings({ metadataLanguage: tag })}
-            />
           </div>
         </div>
       )}
