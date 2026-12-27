@@ -228,6 +228,7 @@ html.playing-video #root {
   overflow-y: auto;
   overflow-x: hidden;
   position: relative;
+  scroll-padding-top: 84px;
 }
 
 /* Ambient Hero (Alder FadedArt + filmGlow) */
@@ -980,6 +981,10 @@ html.playing-video #root {
   background: #f3f4f7;
   color: #0b0c0f;
   border-color: #f3f4f7;
+}
+.tab-btn:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
 }
 
 .settings-section {

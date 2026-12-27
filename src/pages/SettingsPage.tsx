@@ -91,17 +91,64 @@ export const SettingsPage: React.FC<Props> = ({
     <div className="page-pad">
       <h1 className="page-heading">Settings</h1>
 
-      <div className="settings-tabs">
-        <button className={`tab-btn ${tab === "playback" ? "active" : ""}`} onClick={() => setTab("playback")}>
+      <div
+        className="settings-tabs"
+        role="tablist"
+        onKeyDown={(e) => {
+          const order: Array<"playback" | "video" | "appearance" | "desktop"> = [
+            "playback",
+            "video",
+            "appearance",
+            "desktop",
+          ];
+          const curIdx = order.indexOf(tab);
+          let nextIdx = -1;
+          if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % order.length;
+          else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + order.length) % order.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = order.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            setTab(order[nextIdx]);
+            const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+            btns[nextIdx]?.focus();
+          }
+        }}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "playback"}
+          className={`tab-btn ${tab === "playback" ? "active" : ""}`}
+          onClick={() => setTab("playback")}
+        >
           Playback &amp; Streams
         </button>
-        <button className={`tab-btn ${tab === "video" ? "active" : ""}`} onClick={() => setTab("video")}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "video"}
+          className={`tab-btn ${tab === "video" ? "active" : ""}`}
+          onClick={() => setTab("video")}
+        >
           Video &amp; RTX VSR
         </button>
-        <button className={`tab-btn ${tab === "appearance" ? "active" : ""}`} onClick={() => setTab("appearance")}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "appearance"}
+          className={`tab-btn ${tab === "appearance" ? "active" : ""}`}
+          onClick={() => setTab("appearance")}
+        >
           Appearance &amp; Metadata
         </button>
-        <button className={`tab-btn ${tab === "desktop" ? "active" : ""}`} onClick={() => setTab("desktop")}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "desktop"}
+          className={`tab-btn ${tab === "desktop" ? "active" : ""}`}
+          onClick={() => setTab("desktop")}
+        >
           Desktop &amp; System
         </button>
       </div>
