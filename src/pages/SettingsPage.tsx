@@ -4,7 +4,7 @@ import { LanguageDropdown } from "../components/LanguageDropdown";
 import { MetadataLanguageDropdown } from "../components/MetadataLanguageDropdown";
 import { verifyMdblistApiKey, verifyRpdbApiKey, verifyTmdbApiKey } from "../services/metadata";
 import { desktopApi, mpvApi, type DesktopBehaviorSettings, type MpvStatus } from "../services/mpv";
-import { deleteProfile } from "../services/profiles";
+import { deleteProfile, normalizeUiScale, UI_SCALE_OPTIONS } from "../services/profiles";
 import { checkForUpdate, CURRENT_VERSION, type UpdateCheckResult } from "../services/updater";
 import type {
   Anime4KPreset,
@@ -587,6 +587,31 @@ export const SettingsPage: React.FC<Props> = ({
 
       {tab === "appearance" && (
         <div className="settings-section">
+          <div className="setting-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>UI Scale</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Change the size of text, apps, and other items
+              </div>
+            </div>
+            <select
+              className="select-field"
+              aria-label="UI Scale"
+              value={String(normalizeUiScale(s.uiScale))}
+              onChange={(e) => {
+                const next = normalizeUiScale(Number(e.target.value));
+                onUpdateSettings({ uiScale: next });
+                desktopApi.setUiScale(next).catch(() => {});
+              }}
+            >
+              {UI_SCALE_OPTIONS.map((pct) => (
+                <option key={pct} value={String(pct)}>
+                  {pct === 100 ? "100% (Recommended)" : `${pct}%`}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="setting-row">
             <div>
               <div style={{ fontWeight: 600 }}>OLED Pure Black Mode</div>

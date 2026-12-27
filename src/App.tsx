@@ -21,6 +21,7 @@ import {
   getTitleSubLang,
   getWatchedVideoIds,
   loadProfiles,
+  normalizeUiScale,
   setActiveProfileId,
   setTitleSubLang,
   setWatchedVideoIds,
@@ -209,6 +210,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.body.classList.toggle("oled-mode", Boolean(activeProfile?.settings.oledMode));
   }, [activeProfile?.settings.oledMode]);
+
+  useEffect(() => {
+    const pct = normalizeUiScale(activeProfile?.settings.uiScale);
+    desktopApi.setUiScale(pct).catch(() => {});
+  }, [activeProfile?.settings.uiScale]);
 
   useEffect(() => {
     setSearchState({ query: "", results: [], typeFilter: "all" });

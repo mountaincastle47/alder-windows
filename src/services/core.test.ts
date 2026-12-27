@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { TtlCache } from "./cache";
 import { compareSemver } from "./updater";
+import { defaultSettings, normalizeUiScale, UI_SCALE_OPTIONS } from "./profiles";
 import { findMetadataLanguage, formatMetadataLanguageLabel } from "./languages";
 import {
   clampVolume,
@@ -971,5 +972,20 @@ describe("Volume HUD & Slider Helpers", () => {
 
   it("exports built-in DEFAULT_TMDB_KEY fallback so metadata language works out of the box", () => {
     expect(DEFAULT_TMDB_KEY.length).toBeGreaterThan(10);
+  });
+});
+
+describe("UI Scale", () => {
+  it("exposes Windows-10-style scale steps with 100% default", () => {
+    expect(UI_SCALE_OPTIONS).toEqual([75, 85, 100, 125, 150, 175, 200, 225]);
+    expect(defaultSettings().uiScale).toBe(100);
+  });
+
+  it("normalizes and clamps invalid UI scale values", () => {
+    expect(normalizeUiScale(undefined)).toBe(100);
+    expect(normalizeUiScale(NaN)).toBe(100);
+    expect(normalizeUiScale(40)).toBe(75);
+    expect(normalizeUiScale(149.6)).toBe(150);
+    expect(normalizeUiScale(320)).toBe(225);
   });
 });

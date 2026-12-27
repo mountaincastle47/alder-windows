@@ -23,6 +23,19 @@ struct PipState {
     active: Mutex<bool>,
 }
 
+fn clamp_ui_scale(scale: f64) -> f64 {
+    if !scale.is_finite() {
+        1.0
+    } else {
+        scale.clamp(0.75, 2.25)
+    }
+}
+
+#[tauri::command]
+fn set_ui_scale(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
+    window.set_zoom(clamp_ui_scale(scale)).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn toggle_pip(window: tauri::WebviewWindow, pip: tauri::State<'_, PipState>) -> Result<bool, String> {
     let mut active = pip.active.lock().unwrap();
@@ -135,6 +148,7 @@ pub fn run() {
             settings_ini::open_portable_config,
             settings_ini::write_smart_track_prefs,
             settings_ini::set_rtx_vsr_persisted,
+            set_ui_scale,
             toggle_pip,
             get_launch_args,
             pick_media_file,
@@ -268,4 +282,17 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Alder");
+}
+
+#[cfg(test)]
+mod ui_scale_tests {
+    use super::clamp_ui_scale;
+
+    #[test]
+    fn clamps_ui_scale_safely() {
+        assert!((clamp_ui_scale(f64::NAN) - 1.0).abs() < f64::EPSILON);
+        assert!((clamp_ui_scale(0.25) - 0.75).abs() < f64::EPSILON);
+        assert!((clamp_ui_scale(1.25) - 1.25).abs() < f64::EPSILON);
+        assert!((clamp_ui_scale(4.0) - 2.25).abs() < f64::EPSILON);
+    }
 }

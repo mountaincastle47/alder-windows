@@ -6,6 +6,13 @@ const RECENT_SEARCH_PREFIX = "alder_recent_search_";
 
 export const MAX_PROFILES = 5;
 
+export const UI_SCALE_OPTIONS = [75, 85, 100, 125, 150, 175, 200, 225] as const;
+
+export function normalizeUiScale(value?: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 100;
+  return Math.min(225, Math.max(75, Math.round(value)));
+}
+
 export const PROFILE_COLORS = [
   "#6B8AFF",
   "#E879A0",
@@ -28,6 +35,7 @@ export function defaultSettings(): ProfileSettings {
     audioPreset: "default",
     dialogueBoost: false,
     oledMode: false,
+    uiScale: 100,
     autoHideNav: false,
     ratingsDisplay: "both",
     posterRatings: true,

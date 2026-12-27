@@ -216,6 +216,17 @@ export const desktopApi = {
     if (!isTauri()) return;
     await invoke("set_rtx_vsr_persisted", { enabled });
   },
+  async setUiScale(percent: number): Promise<void> {
+    const clamped = Number.isFinite(percent)
+      ? Math.min(225, Math.max(75, Math.round(percent)))
+      : 100;
+    const scale = clamped / 100;
+    if (isTauri()) {
+      await invoke("set_ui_scale", { scale });
+    } else if (typeof document !== "undefined") {
+      (document.documentElement.style as unknown as { zoom: string }).zoom = String(scale);
+    }
+  },
   async getLaunchArgs(): Promise<string[]> {
     if (!isTauri()) return [];
     return invoke<string[]>("get_launch_args");

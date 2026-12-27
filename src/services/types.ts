@@ -19,6 +19,7 @@ export interface ProfileSettings {
   audioPreset: AudioPreset;
   dialogueBoost: boolean;
   oledMode: boolean;
+  uiScale?: number;
   autoHideNav: boolean;
   ratingsDisplay: RatingsDisplay;
   posterRatings?: boolean;
