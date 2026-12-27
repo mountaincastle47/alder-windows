@@ -1472,7 +1472,7 @@ export const PlayerOverlay: React.FC<Props> = ({
             })}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px 16px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <button className="nav-btn" onClick={() => mpvApi.command(["cycle", "pause"])}>
               {paused ? <Play size={20} /> : <Pause size={20} />}

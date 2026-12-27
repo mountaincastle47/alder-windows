@@ -49,6 +49,7 @@ import {
   isSameLibraryTitle,
   normalizeLibraryTimeSec,
   normalizeTitleKey,
+  pickConsensusReferenceCandidates,
   parseVideoId,
   pickAutoSubtitleGroup,
   pickBestReferenceSubtitle,
@@ -987,5 +988,19 @@ describe("UI Scale", () => {
     expect(normalizeUiScale(40)).toBe(75);
     expect(normalizeUiScale(149.6)).toBe(150);
     expect(normalizeUiScale(320)).toBe(225);
+  });
+
+  it("picks top clean original-language consensus refs when no hash/release ref exists", () => {
+    const subs = [
+      { id: "ko1", url: "https://sub/ko1.srt", lang: "kor", addonName: "OpenSubtitles", releaseName: "Slow.Horses.S04E01" },
+      { id: "en-cam", url: "https://sub/en-cam.srt", lang: "eng", addonName: "OpenSubtitles", releaseName: "Slow.Horses.S04E01.CAM" },
+      { id: "en1", url: "https://sub/en1.srt", lang: "eng", addonName: "OpenSubtitles", releaseName: "Slow.Horses.S04E01.ATVP.WEB-DL" },
+      { id: "en2", url: "https://sub/en2.srt", lang: "eng", addonName: "OpenSubtitles", releaseName: "Slow.Horses.S04E01.WEB-DL" },
+    ];
+    const cands = pickConsensusReferenceCandidates(subs as any, "https://sub/ko1.srt", "en", {
+      releaseText: "Slow.Horses.S04E01.2160p.ATVP.WEB-DL.DDP5.1-FLUX",
+      videoId: "tt5875444:4:1",
+    });
+    expect(cands.map((c) => c.id)).toEqual(["en1", "en2"]);
   });
 });

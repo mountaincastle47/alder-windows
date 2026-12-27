@@ -741,6 +741,9 @@ const KNOWN_RELEASE_GROUPS = [
   "yts", "yify", "monkee", "monke", "tbs", "kogi", "kraken", "fgt",
   "ion10", "rarbg", "psa", "mzabi", "nosferatu", "framestor", "epsilon",
   "tigole", "qxr", "successfulcrab", "playweb", "hulu", "amzn",
+  "atvp", "dsnp", "nf", "hmax", "pcok", "hone", "sylix", "smurf",
+  "rmteam", "megusta", "nogrp", "bitor", "glhf", "sic", "roen",
+  "strife", "monolith", "vyndros", "d3g", "cinefeel",
   "bone", "ethel", "edith", "naisu", "cakes", "peculate", "ggez", "mixed",
   "kitsune", "subsplease", "erai", "judas", "asw",
 ];
@@ -951,6 +954,36 @@ export function pickBestReferenceSubtitle(
     }
   }
   return best;
+}
+
+/**
+ * Tier 1C consensus reference candidates when no exact hash / Stream / release-group+source
+ * match exists (e.g., Apple TV+ Slow Horses Korean subs with no embedded English track).
+ */
+export function pickConsensusReferenceCandidates(
+  allSubs: AddonSubtitle[],
+  targetUrl: string,
+  originalLang: string | undefined,
+  ctx: { releaseText?: string; videoId?: string; videoFps?: number },
+  limit = 3
+): AddonSubtitle[] {
+  const targetSub = allSubs.find((s) => s.url === targetUrl);
+  const origNorm = normalizeLangGroup(originalLang || "en") || "en";
+  if (targetSub && normalizeLangGroup(targetSub.lang) === origNorm) {
+    return [];
+  }
+  const badRe = /\b(dvdscr|dvd-scr|cam|camrip|hdcam|ts|telesync|r5|xvid|divx|tc|screener|forced|signs|songs)\b/i;
+  const seen = new Set<string>();
+  const filtered: AddonSubtitle[] = [];
+  for (const s of allSubs) {
+    if (!s.url || s.url === targetUrl || seen.has(s.url)) continue;
+    if (normalizeLangGroup(s.lang) !== origNorm) continue;
+    const text = [s.label, s.releaseName, s.releaseGroup].filter(Boolean).join(" ").toLowerCase();
+    if (text && badRe.test(text)) continue;
+    seen.add(s.url);
+    filtered.push(s);
+  }
+  return rankSubtitleCandidates(filtered, ctx).slice(0, Math.max(1, limit));
 }
 
 export function sortAddonSubtitles(
