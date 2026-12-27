@@ -741,7 +741,29 @@ const KNOWN_RELEASE_GROUPS = [
   "yts", "yify", "monkee", "monke", "tbs", "kogi", "kraken", "fgt",
   "ion10", "rarbg", "psa", "mzabi", "nosferatu", "framestor", "epsilon",
   "tigole", "qxr", "successfulcrab", "playweb", "hulu", "amzn",
+  "bone", "ethel", "edith", "naisu", "cakes", "peculate", "ggez", "mixed",
+  "kitsune", "subsplease", "erai", "judas", "asw",
 ];
+
+const KNOWN_SOURCE_TOKENS = ["web-dl", "webdl", "webrip", "bluray", "blu-ray", "remux", "hdtv"];
+
+function matchKnownReleaseGroup(text: string): string | null {
+  const tokens = extractReleaseTokens(text);
+  for (const grp of KNOWN_RELEASE_GROUPS) {
+    if (tokens.has(grp)) return grp;
+  }
+  return null;
+}
+
+function matchKnownSourceToken(text: string): string | null {
+  const lower = text.toLowerCase();
+  const tokens = extractReleaseTokens(lower);
+  for (const src of KNOWN_SOURCE_TOKENS) {
+    const cleanSrc = src.replace("-", "");
+    if (lower.includes(src) || tokens.has(cleanSrc)) return cleanSrc;
+  }
+  return null;
+}
 
 function extractReleaseTokens(text: string): Set<string> {
   return new Set(
@@ -857,15 +879,15 @@ export function rankSubtitleCandidates(
 
 /**
  * Pick the best reference subtitle across ALL languages for pre-load cross-correlation:
- * ONLY trusts a guaranteed video-matched reference — an exact OpenSubtitles hash match
- * (`m === "h"`) or an inline `"Stream"` subtitle bundled with the stream itself.
- * Unverified `m === "i"` IMDb subtitles may come from a different edition/cut and are
- * handled accurately at runtime by live embedded-track / audio-VAD auto-sync instead.
+ * Priority 1: `m === "h"` exact OpenSubtitles hash match.
+ * Priority 2: Inline `"Stream"` subtitle bundled with the stream itself.
+ * Priority 3 (strict Tier-1B): exact release-group AND exact source match (only when
+ * target is NOT already `m === "h"` and does NOT already match both group and source).
  */
 export function pickBestReferenceSubtitle(
   allSubs: AddonSubtitle[],
   targetUrl: string,
-  _ctx: { releaseText?: string; videoId?: string; videoFps?: number }
+  ctx: { releaseText?: string; videoId?: string; videoFps?: number }
 ): AddonSubtitle | undefined {
   const hashRef = allSubs.find(
     (s) => s.url !== targetUrl && s.matchType?.toLowerCase() === "h"
@@ -875,7 +897,60 @@ export function pickBestReferenceSubtitle(
   const streamRef = allSubs.find(
     (s) => s.url !== targetUrl && s.addonName === "Stream"
   );
-  return streamRef;
+  if (streamRef) return streamRef;
+
+  const streamText = (ctx.releaseText || "").toLowerCase();
+  const streamGrp = matchKnownReleaseGroup(streamText);
+  const streamSrc = matchKnownSourceToken(streamText);
+  if (!streamGrp || !streamSrc) return undefined;
+
+  const targetSub = allSubs.find((s) => s.url === targetUrl);
+  if (targetSub) {
+    if (targetSub.matchType?.toLowerCase() === "h") return undefined;
+    const tgtText = [targetSub.label, targetSub.releaseName, targetSub.releaseGroup]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    if (matchKnownReleaseGroup(tgtText) === streamGrp && matchKnownSourceToken(tgtText) === streamSrc) {
+      return undefined;
+    }
+  }
+
+  let expectedS: number | null = null;
+  let expectedE: number | null = null;
+  if (ctx.videoId && ctx.videoId.includes(":")) {
+    const parts = ctx.videoId.split(":");
+    const ps = parseInt(parts[parts.length - 2], 10);
+    const pe = parseInt(parts[parts.length - 1], 10);
+    if (!Number.isNaN(ps) && !Number.isNaN(pe)) {
+      expectedS = ps;
+      expectedE = pe;
+    }
+  }
+
+  const lowSrcRe = /\b(dvdscr|dvd-scr|cam|camrip|hdcam|ts|telesync|r5|xvid|divx|tc|screener)\b/i;
+  let best: AddonSubtitle | undefined;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (const s of allSubs) {
+    if (s.url === targetUrl) continue;
+    const subText = [s.label, s.releaseName, s.releaseGroup].filter(Boolean).join(" ").toLowerCase();
+    if (!subText || lowSrcRe.test(subText)) continue;
+    if (matchKnownReleaseGroup(subText) !== streamGrp || matchKnownSourceToken(subText) !== streamSrc) {
+      continue;
+    }
+    if (expectedS !== null && expectedE !== null) {
+      const epMatch = subText.match(/s(\d{1,2})e(\d{1,2})/i);
+      if (epMatch && (parseInt(epMatch[1], 10) !== expectedS || parseInt(epMatch[2], 10) !== expectedE)) {
+        continue;
+      }
+    }
+    const sc = scoreSubtitleCandidate(s, ctx);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = s;
+    }
+  }
+  return best;
 }
 
 export function sortAddonSubtitles(

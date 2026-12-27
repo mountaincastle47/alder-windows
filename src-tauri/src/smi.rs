@@ -363,16 +363,16 @@ pub async fn compute_opensubtitles_hash(
         Ok(r) => r,
         Err(_) => return Ok(None),
     };
-    if !head_resp.status().is_success() && head_resp.status().as_u16() != 206 {
+    if head_resp.status().as_u16() != 206 {
         return Ok(None);
     }
 
+    let final_url = head_resp.url().clone();
     let total_size = head_resp
         .headers()
         .get("content-range")
         .and_then(|v| v.to_str().ok())
-        .and_then(parse_content_range_total)
-        .or_else(|| head_resp.content_length());
+        .and_then(parse_content_range_total);
 
     let Some(total_size) = total_size.filter(|&s| s >= 131_072) else {
         return Ok(None);
@@ -386,7 +386,7 @@ pub async fn compute_opensubtitles_hash(
     let tail_end = total_size - 1;
     let tail_resp = match apply_headers(
         client
-            .get(&url)
+            .get(final_url)
             .header("Range", format!("bytes={tail_start}-{tail_end}")),
     )
     .send()
@@ -395,7 +395,7 @@ pub async fn compute_opensubtitles_hash(
         Ok(r) => r,
         Err(_) => return Ok(None),
     };
-    if !tail_resp.status().is_success() && tail_resp.status().as_u16() != 206 {
+    if tail_resp.status().as_u16() != 206 {
         return Ok(None);
     }
     let tail_bytes = match tail_resp.bytes().await {

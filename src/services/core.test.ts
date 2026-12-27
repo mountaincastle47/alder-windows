@@ -50,6 +50,7 @@ import {
   normalizeTitleKey,
   parseVideoId,
   pickAutoSubtitleGroup,
+  pickBestReferenceSubtitle,
   rankSubtitleCandidates,
   resolveCanonicalMetaDetail,
   resolveLibraryTargetId,
@@ -669,6 +670,27 @@ describe("Stremio Addon Protocol & Subtitles", () => {
     expect(filterLanguageGroupsToPreferred(groups, "jpn,ja").map((g) => g.code)).toEqual(
       groups.map((g) => g.code)
     );
+  });
+
+  it("prioritizes hash -> Stream -> exact release-group+source in pickBestReferenceSubtitle", () => {
+    const subs = [
+      { id: "1", url: "https://s/target", lang: "kor", addonName: "OS", label: "Movie.1080p.WEBRip.YTS.srt", matchType: "i" },
+      { id: "2", url: "https://s/mismatch", lang: "eng", addonName: "OS", label: "Movie.1080p.BluRay.SPARKS.srt", matchType: "i" },
+      { id: "3", url: "https://s/exact", lang: "eng", addonName: "OS", label: "Movie.1080p.WEB-DL.NTb.srt", matchType: "i" },
+    ];
+    expect(
+      pickBestReferenceSubtitle(subs, "https://s/target", { releaseText: "Movie.2160p.WEB-DL.NTb.mkv" })?.url
+    ).toBe("https://s/exact");
+    expect(
+      pickBestReferenceSubtitle(subs, "https://s/target", { releaseText: "Movie.1080p.WEB-DL.UNKNOWN.mkv" })
+    ).toBeUndefined();
+    expect(
+      pickBestReferenceSubtitle(
+        [...subs, { id: "4", url: "https://s/hash", lang: "eng", addonName: "OS", matchType: "h" }],
+        "https://s/target",
+        { releaseText: "Movie.2160p.WEB-DL.NTb.mkv" }
+      )?.url
+    ).toBe("https://s/hash");
   });
 
   it("picks auto subtitle group by priority order, embedded rank, and remembered override", () => {
