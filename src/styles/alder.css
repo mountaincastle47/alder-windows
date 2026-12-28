@@ -63,6 +63,56 @@ html.playing-video #root {
   background: transparent !important;
 }
 
+html.cursor-hidden,
+html.cursor-hidden * {
+  cursor: none !important;
+}
+
+/* YouTube-web-style Playback Speed Popover */
+.speed-popover-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.speed-popover {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  right: 0;
+  width: 224px;
+  background: rgba(18, 20, 26, 0.96);
+  backdrop-filter: blur(20px);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 10px 0 6px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
+  z-index: 150;
+}
+.speed-popover-custom {
+  padding: 4px 14px 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+.speed-popover-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+.speed-popover-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.speed-popover-item.active {
+  font-weight: 600;
+  color: #ffffff;
+}
+
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;

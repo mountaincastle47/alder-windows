@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Check,
   FastForward,
   FilePlus,
   Maximize2,
@@ -12,6 +13,7 @@ import {
   RotateCw,
   SlidersHorizontal,
   Sparkles,
+  Subtitles,
   X,
 } from "lucide-react";
 import { VolumeIcon } from "./VolumeIcon";
@@ -33,6 +35,7 @@ import {
   normalizeSubtitleLang,
   pickAutoSubtitleGroup,
   pickBestReferenceSubtitle,
+  pickConsensusReferenceCandidates,
   rankSubtitleCandidates,
 } from "../services/stremio";
 import {
@@ -66,6 +69,10 @@ interface Props {
   volume: number;
   muted: boolean;
   speed: number;
+  onSpeedChange?: (nextSpeed: number) => void;
+  activeSid?: string;
+  originalLang?: string | null;
+  onShowToast?: (msg: string) => void;
   tracks: MpvTrack[];
   addonSubtitles?: AddonSubtitle[];
   addonSubsLoading?: boolean;
@@ -114,6 +121,10 @@ export const PlayerOverlay: React.FC<Props> = ({
   volume,
   muted,
   speed,
+  onSpeedChange,
+  activeSid = "no",
+  originalLang = null,
+  onShowToast,
   tracks,
   addonSubtitles = [],
   addonSubsLoading = false,
@@ -142,6 +153,7 @@ export const PlayerOverlay: React.FC<Props> = ({
 }) => {
   const [hudVisible, setHudVisible] = useState(true);
   const [drawer, setDrawer] = useState<"none" | "audio" | "video" | "sources">("none");
+  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [hoverTime, setHoverTime] = useState<{ x: number; sec: number; marker?: string } | null>(null);
   const [subDelay, setSubDelay] = useState(0);
   const [editingDelay, setEditingDelay] = useState(false);
@@ -265,22 +277,38 @@ export const PlayerOverlay: React.FC<Props> = ({
       const videoFps = fpsStr ? parseFloat(fpsStr) : undefined;
       const ranked = rankSubtitleCandidates(group.candidates, {
         releaseText: streamReleaseText,
+        videoId,
+        titleName: title,
         videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
       }).filter((c) => !skipUrls.includes(c.url));
 
       const pool = ranked.length > 0 ? ranked : rankSubtitleCandidates(group.candidates, {
         releaseText: streamReleaseText,
+        videoId,
+        titleName: title,
         videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
       });
 
       const failedUrls: string[] = [];
       for (const candidate of pool.slice(0, 6)) {
         try {
-          const refSub = pickBestReferenceSubtitle(addonSubtitles, candidate.url, {
-            releaseText: streamReleaseText,
-            videoId,
-            videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
-          });
+          const refSub =
+            pickBestReferenceSubtitle(addonSubtitles, candidate.url, {
+              releaseText: streamReleaseText,
+              videoId,
+              videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
+            }) ||
+            pickConsensusReferenceCandidates(
+              addonSubtitles,
+              candidate.url,
+              originalLang ?? undefined,
+              {
+                releaseText: streamReleaseText,
+                videoId,
+                videoFps: Number.isFinite(videoFps) ? videoFps : undefined,
+              },
+              1
+            )[0];
           const verified = await desktopApi.fetchAndVerifySubtitle(
             candidate.url,
             duration > 0 ? duration : undefined,
@@ -296,6 +324,7 @@ export const PlayerOverlay: React.FC<Props> = ({
           }
           await mpvApi.setProperty("sub-delay", "0");
           setSubDelay(0);
+          await mpvApi.command(["script-message", "user-sub-override", "external"]).catch(() => {});
           await mpvApi.command([
             "sub-add",
             verified.path,
@@ -305,13 +334,14 @@ export const PlayerOverlay: React.FC<Props> = ({
           ]);
           setActiveAddonSubUrl(candidate.url);
           if (persistRemember) onRememberSubLang?.(group.code);
-          setTriedSubUrls([...skipUrls, ...failedUrls, candidate.url]);
+          const nextTried = [...skipUrls, ...failedUrls, candidate.url];
+          setTriedSubUrls(nextTried);
           const syncTag = verified.resync_note ? ` · ${verified.resync_note}` : "";
           setSubPickerStatus(
             `${group.name} · Verified (${candidate.addonName} · ${verified.cue_count} cues)${syncTag}`
           );
           setSubPickerBusy(false);
-          return;
+          return { candidate, idx: pool.indexOf(candidate) + 1, total: pool.length };
         } catch {
           failedUrls.push(candidate.url);
         }
@@ -339,18 +369,58 @@ export const PlayerOverlay: React.FC<Props> = ({
     autoAppliedSubRef.current = false;
   }, [videoId, currentStreamIdx, title]);
 
-  // Auto-apply remembered per-title subtitle language or Settings priority order
+  // Auto-apply remembered per-title subtitle language or Settings priority order (embedded-first!)
   useEffect(() => {
     if (autoAppliedSubRef.current || subPickerBusy) return;
     if (rememberedSubLang === "off") {
       autoAppliedSubRef.current = true;
+      mpvApi.command(["script-message", "user-sub-override", "no"]).catch(() => {});
       mpvApi.setProperty("sid", "no");
       return;
     }
+
+    const priority: string[] = [];
+    if (rememberedSubLang) {
+      const remCode = normalizeSubtitleLang(rememberedSubLang).code;
+      if (remCode && remCode !== "und") priority.push(remCode);
+    }
+    for (const code of parseLangPrefs(settings.subLangs || "eng,en")) {
+      if (code && code !== "und" && !priority.includes(code)) priority.push(code);
+    }
+
+    // Embedded-first: if a non-forced embedded subtitle matches a target priority language,
+    // use it immediately and do NOT auto-download external subs or trigger auto-sync!
+    const embeddedSubs = tracks.filter(
+      (t) => t.type === "sub" && !t.external && !(t.title && /forced|signs|songs/i.test(t.title))
+    );
+    for (const prefCode of priority) {
+      const embMatch = embeddedSubs.find(
+        (t) => t.lang && normalizeSubtitleLang(t.lang).code === prefCode
+      );
+      if (embMatch) {
+        autoAppliedSubRef.current = true;
+        setActiveAddonSubUrl(null);
+        setActiveSubLangCode(null);
+        setSubPickerStatus("");
+        mpvApi.command(["script-message", "user-sub-override", String(embMatch.id)]).catch(() => {});
+        mpvApi.setProperty("sid", String(embMatch.id));
+        return;
+      }
+      // If addon subtitles are loaded and match this higher-priority language, load them
+      if (addonSubtitles.length > 0) {
+        const grp = langGroups.find((g) => g.code === prefCode);
+        if (grp) {
+          autoAppliedSubRef.current = true;
+          void pickBestForLanguage(grp, [], false);
+          return;
+        }
+      }
+    }
+
     if (addonSubtitles.length === 0) return;
     const selEmb = rememberedSubLang
       ? null
-      : tracks.find((t) => t.type === "sub" && t.selected && !t.external);
+      : tracks.find((t) => t.type === "sub" && !t.external && String(t.id) === activeSid);
     const grp = pickAutoSubtitleGroup({
       langGroups,
       preferredLangs: settings.subLangs,
@@ -361,7 +431,7 @@ export const PlayerOverlay: React.FC<Props> = ({
     if (grp) {
       void pickBestForLanguage(grp, [], false);
     }
-  }, [videoId, rememberedSubLang, addonSubtitles.length, langGroups, settings.subLangs, tracks, subPickerBusy]);
+  }, [videoId, rememberedSubLang, addonSubtitles.length, langGroups, settings.subLangs, tracks, activeSid, subPickerBusy]);
 
   useEffect(() => {
     return () => {
@@ -389,7 +459,7 @@ export const PlayerOverlay: React.FC<Props> = ({
   const bumpHud = () => {
     setHudVisible(true);
     if (hideTimer.current) window.clearTimeout(hideTimer.current);
-    if (drawer === "none") {
+    if (drawer === "none" && !speedMenuOpen) {
       hideTimer.current = window.setTimeout(() => setHudVisible(false), 3200);
     }
   };
@@ -399,7 +469,20 @@ export const PlayerOverlay: React.FC<Props> = ({
     return () => {
       if (hideTimer.current) window.clearTimeout(hideTimer.current);
     };
-  }, [drawer]);
+  }, [drawer, speedMenuOpen]);
+
+  // Auto-hide mouse cursor (both WebView2 and Win32 window cursor) when HUD hides during playback
+  const shouldHideCursor = !hudVisible && !paused && drawer === "none" && !speedMenuOpen;
+  useEffect(() => {
+    document.documentElement.classList.toggle("cursor-hidden", shouldHideCursor);
+    void desktopApi.setCursorVisible(!shouldHideCursor);
+  }, [shouldHideCursor]);
+  useEffect(() => {
+    return () => {
+      document.documentElement.classList.remove("cursor-hidden");
+      void desktopApi.setCursorVisible(true);
+    };
+  }, []);
 
   const activeSkip = useMemo(
     () => findActiveSkippableMarker(markers, timePos * 1000),
@@ -609,27 +692,72 @@ export const PlayerOverlay: React.FC<Props> = ({
 
   const audioTracks = tracks.filter((t) => t.type === "audio");
   const subTracks = tracks.filter((t) => t.type === "sub");
+  const activeSubTrack = useMemo(
+    () => (activeSid && activeSid !== "no" ? subTracks.find((t) => String(t.id) === activeSid) ?? null : null),
+    [subTracks, activeSid]
+  );
   const visibleSubTracks = useMemo(() => {
     const prefSet = new Set(parseLangPrefs(settings.subLangs));
     const matched = subTracks.filter(
       (t) =>
-        t.selected ||
+        String(t.id) === activeSid ||
         t.external ||
         !t.lang ||
         prefSet.has(normalizeSubtitleLang(t.lang).code)
     );
     return matched.length > 0 ? matched : subTracks;
-  }, [subTracks, settings.subLangs]);
+  }, [subTracks, settings.subLangs, activeSid]);
+
+  // Quick cycle to next subtitle in the currently active language (HUD button)
+  const handleCycleSameLangSub = async () => {
+    const langCode =
+      activeSubLangCode ||
+      (activeSubTrack?.lang ? normalizeSubtitleLang(activeSubTrack.lang).code : null) ||
+      (rememberedSubLang && rememberedSubLang !== "off" ? normalizeSubtitleLang(rememberedSubLang).code : null) ||
+      parseLangPrefs(settings.subLangs || "eng,en")[0] ||
+      "en";
+    const grp = langGroups.find((g) => g.code === langCode);
+    const embSameLang = subTracks.filter(
+      (t) => !t.external && t.lang && normalizeSubtitleLang(t.lang).code === langCode
+    );
+    if (grp && grp.candidates.length > 0) {
+      const nextSkip =
+        triedSubUrls.length >= grp.candidates.length ? [] : triedSubUrls;
+      const res = await pickBestForLanguage(grp, nextSkip, true);
+      if (res) {
+        onShowToast?.(`${grp.name} (${res.idx}/${res.total})`);
+      }
+      return;
+    }
+    if (embSameLang.length > 1) {
+      const curIdx = embSameLang.findIndex((t) => String(t.id) === activeSid);
+      const nextTrack = embSameLang[(curIdx + 1) % embSameLang.length];
+      setActiveAddonSubUrl(null);
+      setActiveSubLangCode(null);
+      setSubPickerStatus("");
+      await mpvApi.command(["script-message", "user-sub-override", String(nextTrack.id)]).catch(() => {});
+      await mpvApi.setProperty("sid", String(nextTrack.id));
+      onShowToast?.(
+        `${nextTrack.title || nextTrack.lang?.toUpperCase() || "Subtitle"} (${((curIdx + 1) % embSameLang.length) + 1}/${embSameLang.length})`
+      );
+      return;
+    }
+    onShowToast?.("No alternate subtitles in this language");
+  };
   const pct = duration > 0 ? Math.min(100, Math.max(0, (timePos / duration) * 100)) : 0;
 
   return (
     <div
-      className={`player-overlay ${!hudVisible && !paused && drawer === "none" ? "hud-hidden" : ""}`}
+      className={`player-overlay ${shouldHideCursor ? "hud-hidden" : ""}`}
       onMouseMove={bumpHud}
+      onMouseLeave={() => {
+        document.documentElement.classList.remove("cursor-hidden");
+        void desktopApi.setCursorVisible(true);
+      }}
       onWheel={(e) => {
-        if (drawer !== "none") return;
+        if (drawer !== "none" || speedMenuOpen) return;
         const target = e.target as HTMLElement | null;
-        if (target?.closest(".player-drawer")) return;
+        if (target?.closest(".player-drawer") || target?.closest(".speed-popover")) return;
         e.preventDefault();
         changeVolumeBy(e.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP);
       }}
@@ -638,7 +766,8 @@ export const PlayerOverlay: React.FC<Props> = ({
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
-          if (drawer !== "none") setDrawer("none");
+          if (speedMenuOpen) setSpeedMenuOpen(false);
+          else if (drawer !== "none") setDrawer("none");
           else mpvApi.command(["cycle", "pause"]);
         }
       }}
@@ -910,31 +1039,40 @@ export const PlayerOverlay: React.FC<Props> = ({
             <div style={{ fontSize: 11.5, color: "#f87171", marginBottom: 6 }}>{addonSubError}</div>
           )}
           <button
-            className={`tab-btn ${subTracks.every((t) => !t.selected) ? "active" : ""}`}
+            className={`tab-btn ${activeSid === "no" && !activeSubLangCode ? "active" : ""}`}
             style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
             onClick={() => {
               setActiveAddonSubUrl(null);
+              setActiveSubLangCode(null);
+              setSubPickerStatus("");
               onRememberSubLang?.("off");
+              mpvApi.command(["script-message", "user-sub-override", "no"]).catch(() => {});
               mpvApi.setProperty("sid", "no");
             }}
           >
             Off
           </button>
-          {visibleSubTracks.map((t) => (
-            <button
-              key={t.id}
-              className={`tab-btn ${t.selected ? "active" : ""}`}
-              style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
-              onClick={() => {
-                setActiveAddonSubUrl(null);
-                onRememberSubLang?.(t.lang ? normalizeSubtitleLang(t.lang).code : null);
-                mpvApi.setProperty("sid", String(t.id));
-              }}
-            >
-              {t.lang ? `[${t.lang.toUpperCase()}] ` : ""}
-              {t.title || `Subtitle ${t.id}`}
-            </button>
-          ))}
+          {visibleSubTracks.map((t) => {
+            const isTrackActive = String(t.id) === activeSid;
+            return (
+              <button
+                key={t.id}
+                className={`tab-btn ${isTrackActive ? "active" : ""}`}
+                style={{ width: "100%", textAlign: "left", marginBottom: 6 }}
+                onClick={() => {
+                  setActiveAddonSubUrl(null);
+                  setActiveSubLangCode(null);
+                  setSubPickerStatus("");
+                  onRememberSubLang?.(t.lang ? normalizeSubtitleLang(t.lang).code : null);
+                  mpvApi.command(["script-message", "user-sub-override", String(t.id)]).catch(() => {});
+                  mpvApi.setProperty("sid", String(t.id));
+                }}
+              >
+                {t.lang ? `[${t.lang.toUpperCase()}] ` : ""}
+                {t.title || `Subtitle ${t.id}`}
+              </button>
+            );
+          })}
 
           <div style={{ fontSize: 12, color: "var(--text-dim)", margin: "12px 0 6px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span>SUBTITLE LANGUAGE (AUTO-MATCH)</span>
@@ -997,7 +1135,7 @@ export const PlayerOverlay: React.FC<Props> = ({
                 {filteredLangGroups.map((grp) => (
                   <button
                     key={grp.code}
-                    className={`tab-btn ${activeSubLangCode === grp.code ? "active" : ""}`}
+                    className={`tab-btn ${Boolean(activeSubTrack?.external && activeSubLangCode === grp.code) ? "active" : ""}`}
                     disabled={subPickerBusy}
                     style={{
                       width: "100%",
@@ -1029,7 +1167,7 @@ export const PlayerOverlay: React.FC<Props> = ({
                     <div style={{ maxHeight: 140, overflowY: "auto", marginTop: 6 }}>
                       {rankSubtitleCandidates(
                         langGroups.find((g) => g.code === activeSubLangCode)?.candidates || [],
-                        { releaseText: streamReleaseText }
+                        { releaseText: streamReleaseText, videoId, titleName: title }
                       ).map((sub) => (
                         <button
                           key={`${sub.addonName}-${sub.url}`}
@@ -1525,15 +1663,74 @@ export const PlayerOverlay: React.FC<Props> = ({
                 {formatVolumeBarLabel(volume, muted)}
               </span>
             </div>
+            <div className="speed-popover-wrap">
+              {speedMenuOpen && (
+                <div className="speed-popover" onClick={(e) => e.stopPropagation()}>
+                  <div className="speed-popover-custom">
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--text-muted)", marginBottom: 6 }}>
+                      <span>Custom</span>
+                      <span style={{ color: "var(--text)", fontWeight: 600 }}>{speed.toFixed(2).replace(/\.?0+$/, "")}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={2.0}
+                      step={0.05}
+                      value={speed}
+                      aria-label="Custom playback speed"
+                      style={{ width: "100%", accentColor: "#f3f4f7", cursor: "pointer" }}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (onSpeedChange) onSpeedChange(val);
+                        else mpvApi.setProperty("speed", String(val));
+                      }}
+                    />
+                  </div>
+                  {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((sp) => {
+                    const isActive = Math.abs(speed - sp) < 0.01;
+                    return (
+                      <button
+                        key={sp}
+                        type="button"
+                        className={`speed-popover-item ${isActive ? "active" : ""}`}
+                        onClick={() => {
+                          if (onSpeedChange) onSpeedChange(sp);
+                          else mpvApi.setProperty("speed", String(sp));
+                          setSpeedMenuOpen(false);
+                        }}
+                      >
+                        <span>{sp === 1 ? "Normal" : `${sp}x`}</span>
+                        {isActive && <Check size={14} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: "6px 12px", fontSize: 12.5 }}
+                title="Playback speed"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDrawer("none");
+                  setSpeedMenuOpen((v) => !v);
+                }}
+              >
+                {speed === 1 ? "1x" : `${speed.toFixed(2).replace(/\.?0+$/, "")}x`}
+              </button>
+            </div>
             <button
+              type="button"
               className="btn-secondary"
               style={{ padding: "6px 12px", fontSize: 12.5 }}
+              disabled={subPickerBusy}
+              title="Switch to next subtitle in the current language"
               onClick={() => {
-                const next = speed >= 2 ? 1 : +(speed + 0.25).toFixed(2);
-                mpvApi.setProperty("speed", String(next));
+                void handleCycleSameLangSub();
               }}
             >
-              {speed}x
+              <Subtitles size={14} /> Switch Sub
             </button>
             {streams.length > 1 && (
               <button

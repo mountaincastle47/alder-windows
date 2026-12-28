@@ -134,6 +134,7 @@ local state = {
     track_list_defense_guard = false,
     original_languages = {}, -- title ID -> expanded original-language aliases
     user_audio_selected_for_file = false,
+    user_sub_selected_for_file = false,
 }
 
 -- Forward declarations to handle cross-references
@@ -966,7 +967,7 @@ local function defend_subtitle(name, value)
         return
     end
 
-    if (state.defense_active or state.external_sub_watch) and state.best_sid then
+    if (state.defense_active or state.external_sub_watch) and state.best_sid and not state.user_sub_selected_for_file then
         if value and not track_ids_equal(value, state.best_sid) then
             -- Never override an explicitly loaded external/addon subtitle track (e.g. Alder Smart Subtitle Picker)
             local is_external_sub = false
@@ -1907,8 +1908,10 @@ local function update_config(json_data)
         set_aid_safe(state.best_aid)
     end
     
-    -- Subtitles (respect subtitle_mode)
-    if not state.best_sid then
+    -- Subtitles (respect subtitle_mode & Alder UI user override)
+    if state.user_sub_selected_for_file then
+        trace("sub-selection-skipped", { reason = "user-sub-override" })
+    elseif not state.best_sid then
         if state.subtitle_mode == "off" then
             state.best_sid = "no"
         elseif state.subtitle_mode == "forced" then
@@ -2011,6 +2014,16 @@ end
 mp.register_script_message("track-selector-config", update_config)
 mp.register_script_message("track-selector-diagnostic", log_bridge_diagnostic)
 mp.register_script_message("track-selector-language", update_original_language)
+mp.register_script_message("user-sub-override", function(sid_val)
+    state.user_sub_selected_for_file = true
+    state.defense_active = false
+    state.external_sub_watch = false
+    state.waiting_for_saved_sub = false
+    if sid_val and sid_val ~= "" then
+        state.best_sid = sid_val
+    end
+    trace("user-sub-override", { sid = sid_val })
+end)
 
 log_info("Smart Track Selector initialized (v1.7.0) - Dynamic Config Enabled")
 trace("initialized", { persistence_file = PERSISTENCE_FILE })

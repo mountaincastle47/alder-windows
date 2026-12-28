@@ -1068,6 +1068,48 @@ pub fn verify_and_resync_subtitle_bytes(
     verify_and_resync_subtitle_bytes_lang(bytes, video_duration_sec, video_fps, sub_fps_milli, None, None)
 }
 
+pub fn validate_target_script(text: &str, lang: Option<&str>) -> Result<(), String> {
+    let Some(raw) = lang else { return Ok(()) };
+    let code = raw.trim().to_ascii_lowercase();
+    let base = code.split(['-', '_']).next().unwrap_or("");
+    let total_letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    if total_letters < 50 {
+        return Ok(());
+    }
+    let check = |label: &str, pred: fn(char) -> bool| -> Result<(), String> {
+        let count = text.chars().filter(|&c| pred(c)).count();
+        if count < 5 {
+            return Err(format!(
+                "Subtitle text does not appear to be {label} (only {count} matching characters)"
+            ));
+        }
+        Ok(())
+    };
+    match base {
+        "ko" | "kor" | "korean" => check("Korean", |c| {
+            ('\u{AC00}'..='\u{D7A3}').contains(&c) || ('\u{3131}'..='\u{318E}').contains(&c)
+        }),
+        "ja" | "jpn" | "japanese" => check("Japanese", |c| {
+            ('\u{3040}'..='\u{30FF}').contains(&c) || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+        }),
+        "zh" | "zho" | "chi" | "chinese" | "chs" | "cht" | "zht" | "zhe" | "zhc" => {
+            check("Chinese", |c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        }
+        "ru" | "rus" | "russian" | "uk" | "ukr" | "bg" | "bul" => {
+            check("Cyrillic", |c| ('\u{0400}'..='\u{04FF}').contains(&c))
+        }
+        "ar" | "ara" | "arabic" | "fa" | "per" | "fas" => {
+            check("Arabic", |c| ('\u{0600}'..='\u{06FF}').contains(&c))
+        }
+        "th" | "tha" | "thai" => check("Thai", |c| ('\u{0E00}'..='\u{0E7F}').contains(&c)),
+        "he" | "heb" | "hebrew" => check("Hebrew", |c| ('\u{0590}'..='\u{05FF}').contains(&c)),
+        "el" | "gre" | "ell" | "greek" => {
+            check("Greek", |c| ('\u{0370}'..='\u{03FF}').contains(&c))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn verify_and_resync_subtitle_bytes_lang(
     bytes: &[u8],
     video_duration_sec: Option<f64>,
@@ -1093,6 +1135,7 @@ pub fn verify_and_resync_subtitle_bytes_lang(
     let lower = text.to_ascii_lowercase();
     if lower.contains("<sami") || lower.contains("<sync ") {
         let srt = convert_smi_to_srt(&text);
+        validate_target_script(&srt, lang)?;
         let (final_srt, count, note) = inspect_and_maybe_rescale_srt_vtt(
             &srt,
             false,
@@ -1111,12 +1154,14 @@ pub fn verify_and_resync_subtitle_bytes_lang(
         if count < 5 {
             return Err(format!("ASS/SSA subtitle has too few cues ({count})"));
         }
+        validate_target_script(&text, lang)?;
         return Ok(("ass".into(), text, count, None));
     }
 
     let is_vtt = trimmed.starts_with("WEBVTT");
     let ext = if is_vtt { "vtt" } else { "srt" };
     let sanitized = sanitize_srt_vtt_text(&text, is_vtt);
+    validate_target_script(&sanitized, lang)?;
     let (final_text, count, note) = inspect_and_maybe_rescale_srt_vtt(
         &sanitized,
         is_vtt,

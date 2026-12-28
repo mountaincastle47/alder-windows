@@ -779,14 +779,23 @@ function extractReleaseTokens(text: string): Set<string> {
 
 export function scoreSubtitleCandidate(
   sub: AddonSubtitle,
-  ctx: { releaseText?: string; videoId?: string; videoFps?: number }
+  ctx: { releaseText?: string; videoId?: string; videoFps?: number; titleName?: string }
 ): number {
   let score = 0;
-  if (sub.matchType?.toLowerCase() === "h") {
+  const isHash = sub.matchType?.toLowerCase() === "h";
+  if (isHash) {
     score += 500;
   }
 
-  const subText = [sub.label, sub.releaseName, sub.releaseGroup]
+  let urlTail = "";
+  if (sub.url) {
+    try {
+      urlTail = decodeURIComponent(sub.url.split("?")[0].split("/").pop() || "");
+    } catch {
+      urlTail = sub.url.split("?")[0].split("/").pop() || "";
+    }
+  }
+  const subText = [sub.label, sub.releaseName, sub.releaseGroup, urlTail]
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
@@ -837,16 +846,46 @@ export function scoreSubtitleCandidate(
     score += Math.min(120, overlap);
   }
 
+  // Show / title mismatch guard (skip for hash matches and non-Latin titles)
+  if (!isHash && ctx.titleName) {
+    const stopWords = new Set(["the", "and", "for", "with", "from", "of", "in", "on", "at", "to", "a", "an"]);
+    const titleTokens = ctx.titleName
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length >= 2 && !stopWords.has(t));
+    const nameMeta = [sub.label, sub.releaseName, sub.releaseGroup].filter(Boolean).join(" ").toLowerCase();
+    const nameTokens = new Set(
+      nameMeta
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter((t) => t.length >= 2 && !stopWords.has(t))
+    );
+    if (titleTokens.length >= 2 && nameTokens.size >= 2) {
+      const matched = titleTokens.some((t) => nameTokens.has(t));
+      if (!matched) score -= 1_500;
+    }
+  }
+
+  // Hard episode & season mismatch rejection
   if (ctx.videoId && ctx.videoId.includes(":")) {
     const parts = ctx.videoId.split(":");
-    const s = parseInt(parts[1], 10);
-    const e = parseInt(parts[2], 10);
+    const s = parseInt(parts[parts.length - 2], 10);
+    const e = parseInt(parts[parts.length - 1], 10);
     if (!Number.isNaN(s) && !Number.isNaN(e)) {
-      const epMatch = subText.match(/s(\d{1,2})e(\d{1,2})/i);
+      const epMatch = subText.match(/s(\d{1,3})[\s._-]*e(\d{1,4})/i) || subText.match(/\b(\d{1,2})x(\d{1,4})\b/i);
       if (epMatch) {
         const subS = parseInt(epMatch[1], 10);
         const subE = parseInt(epMatch[2], 10);
-        score += subS === s && subE === e ? 100 : -150;
+        score += subS === s && subE === e ? 200 : -10_000;
+      } else {
+        const seasonMatch = subText.match(/\b(?:season[\s._-]*(\d{1,2})|s(\d{2}))\b/i);
+        if (seasonMatch) {
+          const subS = parseInt(seasonMatch[1] || seasonMatch[2], 10);
+          if (!Number.isNaN(subS) && subS !== s) {
+            score -= 10_000;
+          }
+        }
       }
     }
   }
@@ -872,10 +911,13 @@ export function scoreSubtitleCandidate(
 
 export function rankSubtitleCandidates(
   subs: AddonSubtitle[],
-  ctx: { releaseText?: string; videoId?: string; videoFps?: number }
+  ctx: { releaseText?: string; videoId?: string; videoFps?: number; titleName?: string }
 ): AddonSubtitle[] {
-  return [...subs]
-    .map((sub, idx) => ({ sub, idx, score: scoreSubtitleCandidate(sub, ctx) }))
+  const scored = subs.map((sub, idx) => ({ sub, idx, score: scoreSubtitleCandidate(sub, ctx) }));
+  const nonMismatched = scored.some((x) => x.score > -5_000)
+    ? scored.filter((x) => x.score > -5_000)
+    : scored;
+  return nonMismatched
     .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
     .map((x) => x.sub);
 }

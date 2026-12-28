@@ -196,6 +196,46 @@ pub fn find_libmpv_dll() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
+fn dynamic_mpv_cache_bytes() -> (u64, u64) {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    const MIB: u64 = 1024 * 1024;
+    let total_phys = unsafe {
+        let mut st = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        if GlobalMemoryStatusEx(&mut st) != 0 && st.ull_total_phys > 0 {
+            st.ull_total_phys
+        } else {
+            8 * 1024 * MIB
+        }
+    };
+    let forward = (total_phys / 4).clamp(512 * MIB, 4096 * MIB);
+    let back = (forward / 3).clamp(256 * MIB, 1024 * MIB);
+    (forward, back)
+}
+
 impl MpvEngine {
     pub fn new() -> Self {
         let portable = resolve_portable_config();
@@ -248,6 +288,18 @@ impl MpvEngine {
         set_opt("input-vo-keyboard", "yes");
         set_opt("osd-level", "0");
         set_opt("osd-playing-msg", "");
+        set_opt("cursor-autohide", "always");
+        set_opt("cache", "yes");
+        set_opt("cache-on-disk", "no");
+        set_opt("cache-secs", "3600");
+        set_opt("demuxer-readahead-secs", "3600");
+        set_opt("demuxer-seekable-cache", "yes");
+        set_opt("demuxer-donate-buffer", "yes");
+        set_opt("stream-buffer-size", "2MiB");
+        set_opt("hr-seek", "yes");
+        let (max_bytes, max_back_bytes) = dynamic_mpv_cache_bytes();
+        set_opt("demuxer-max-bytes", &max_bytes.to_string());
+        set_opt("demuxer-max-back-bytes", &max_back_bytes.to_string());
 
         let mut wid_val: i64 = parent_hwnd as i64;
         let c_wid = CString::new("wid").unwrap();
@@ -282,6 +334,7 @@ impl MpvEngine {
             ("mute", MPV_FORMAT_FLAG),
             ("speed", MPV_FORMAT_DOUBLE),
             ("media-title", MPV_FORMAT_STRING),
+            ("sid", MPV_FORMAT_STRING),
             ("track-list", MPV_FORMAT_STRING),
             ("chapter-list", MPV_FORMAT_STRING),
             ("video-params", MPV_FORMAT_STRING),

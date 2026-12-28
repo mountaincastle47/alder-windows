@@ -151,11 +151,28 @@ export function deleteProfile(id: string): void {
 }
 
 const TITLE_SUB_LANG_PREFIX = "alder_title_sub_lang_";
+const TITLE_SPEED_PREFIX = "alder_title_speed_";
 const WATCHED_PREFIX = "alder_watched_";
+
+export function canonicalTitleKey(metaId?: string | null, videoId?: string | null): string {
+  const raw = (metaId || videoId || "").trim();
+  if (!raw) return "";
+  if (/^tt\d+/i.test(raw)) return raw.split(":")[0].toLowerCase();
+  if (videoId && /^tt\d+/i.test(videoId.trim())) return videoId.trim().split(":")[0].toLowerCase();
+  const parts = raw.split(":");
+  if (parts.length >= 3 && /^\d+$/.test(parts[parts.length - 1]) && /^\d+$/.test(parts[parts.length - 2])) {
+    return parts.slice(0, -2).join(":");
+  }
+  return raw;
+}
 
 export function getTitleSubLang(profileId: string, metaId: string): string | null {
   try {
-    return localStorage.getItem(`${TITLE_SUB_LANG_PREFIX}${profileId}_${metaId}`);
+    const canon = canonicalTitleKey(metaId);
+    return (
+      localStorage.getItem(`${TITLE_SUB_LANG_PREFIX}${profileId}_${canon}`) ??
+      (canon !== metaId ? localStorage.getItem(`${TITLE_SUB_LANG_PREFIX}${profileId}_${metaId}`) : null)
+    );
   } catch {
     return null;
   }
@@ -163,9 +180,34 @@ export function getTitleSubLang(profileId: string, metaId: string): string | nul
 
 export function setTitleSubLang(profileId: string, metaId: string, langCode: string | null): void {
   try {
-    const key = `${TITLE_SUB_LANG_PREFIX}${profileId}_${metaId}`;
+    const canon = canonicalTitleKey(metaId);
+    const key = `${TITLE_SUB_LANG_PREFIX}${profileId}_${canon}`;
     if (langCode) localStorage.setItem(key, langCode);
     else localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+export function getTitleSpeed(profileId: string, metaId: string): number {
+  try {
+    const canon = canonicalTitleKey(metaId);
+    const raw = localStorage.getItem(`${TITLE_SPEED_PREFIX}${profileId}_${canon}`);
+    if (!raw) return 1.0;
+    const val = parseFloat(raw);
+    return Number.isFinite(val) ? Math.min(2.0, Math.max(0.25, val)) : 1.0;
+  } catch {
+    return 1.0;
+  }
+}
+
+export function setTitleSpeed(profileId: string, metaId: string, speed: number): void {
+  try {
+    const canon = canonicalTitleKey(metaId);
+    const key = `${TITLE_SPEED_PREFIX}${profileId}_${canon}`;
+    const clamped = Number.isFinite(speed) ? Math.min(2.0, Math.max(0.25, Math.round(speed * 20) / 20)) : 1.0;
+    if (Math.abs(clamped - 1.0) < 0.01) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(clamped));
   } catch {
     // ignore
   }

@@ -17,12 +17,15 @@ import { fetchAnimeAiringSeason, fetchAnimeScheduleToday } from "./services/meta
 import { checkForUpdate } from "./services/updater";
 import { desktopApi, mpvApi } from "./services/mpv";
 import {
+  canonicalTitleKey,
   getActiveProfileId,
+  getTitleSpeed,
   getTitleSubLang,
   getWatchedVideoIds,
   loadProfiles,
   normalizeUiScale,
   setActiveProfileId,
+  setTitleSpeed,
   setTitleSubLang,
   setWatchedVideoIds,
   updateProfile,
@@ -130,6 +133,8 @@ export const App: React.FC = () => {
   const [volume, setVolume] = useState(100);
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
+  const [activeSid, setActiveSid] = useState<string>("no");
+  const [originalLang, setOriginalLang] = useState<string | null>(null);
   const [tracks, setTracks] = useState<MpvTrack[]>([]);
   const [addonSubtitles, setAddonSubtitles] = useState<AddonSubtitle[]>([]);
   const [addonSubsLoading, setAddonSubsLoading] = useState(false);
@@ -523,7 +528,10 @@ export const App: React.FC = () => {
         }
       }, FAILOVER_STALL_MS);
 
-      const remSub = activeProfile ? getTitleSubLang(activeProfile.id, updated.item.id) : null;
+      const remSub = activeProfile ? getTitleSubLang(activeProfile.id, canonicalTitleKey(updated.item.id, updated.videoId)) : null;
+      const remSpeed = activeProfile ? getTitleSpeed(activeProfile.id, canonicalTitleKey(updated.item.id, updated.videoId)) : 1.0;
+      setSpeed(remSpeed);
+      setOriginalLang(null);
       if (activeProfile) {
         // Apply remembered subtitle language BEFORE loadfile so libmpv never flashes English on next episode
         if (remSub === "off") {
@@ -537,6 +545,9 @@ export const App: React.FC = () => {
         }
       }
       await mpvApi.load(target.url, resumeSecs, updated.title, target.headers);
+      if (Math.abs(remSpeed - 1.0) >= 0.01) {
+        await mpvApi.setProperty("speed", String(remSpeed));
+      }
       setAddonSubtitles([]);
       setAddonSubsLoading(true);
 
@@ -603,6 +614,7 @@ export const App: React.FC = () => {
             hasNextEpisodeRef.current = Boolean(meta?.videos && findNextEpisode(meta.videos, updated.videoId, true));
           }
           const origLang = inferOriginalLanguage(meta);
+          if (origLang) setOriginalLang(origLang);
           if (origLang && activeProfile && (activeProfile.settings.audioDubPreference ?? "original") === "original") {
             mpvApi.setProperty("alang", `${origLang},${activeProfile.settings.audioLangs}`);
           }
@@ -1122,6 +1134,12 @@ export const App: React.FC = () => {
           setMuted(Boolean(value));
         } else if (name === "speed" && typeof value === "number") {
           setSpeed(value);
+        } else if (name === "sid") {
+          if (value === false || value === null || value === undefined || value === "no") {
+            setActiveSid("no");
+          } else {
+            setActiveSid(String(value));
+          }
         } else if (name === "track-list" && Array.isArray(value)) {
           setTracks(value);
         } else if (name === "chapter-list" && Array.isArray(value)) {
@@ -1155,6 +1173,16 @@ export const App: React.FC = () => {
       .onEvent((ev) => {
         if (ev.event === "start-file" || ev.event === "file-loaded") {
           syncRtxState();
+          if (ev.event === "file-loaded" && activeProfile && sessionRef.current) {
+            const remSpeed = getTitleSpeed(
+              activeProfile.id,
+              canonicalTitleKey(sessionRef.current.item.id, sessionRef.current.videoId)
+            );
+            if (Math.abs(remSpeed - 1.0) >= 0.01) {
+              mpvApi.setProperty("speed", String(remSpeed));
+              setSpeed(remSpeed);
+            }
+          }
         } else if (ev.event === "playback-restart") {
           if (stallTimerRef.current) {
             window.clearTimeout(stallTimerRef.current);
@@ -1577,12 +1605,21 @@ export const App: React.FC = () => {
           volume={volume}
           muted={muted}
           speed={speed}
+          onSpeedChange={(nextSpeed) => {
+            const clamped = Math.min(2.0, Math.max(0.25, Math.round(nextSpeed * 20) / 20));
+            setSpeed(clamped);
+            mpvApi.setProperty("speed", String(clamped));
+            setTitleSpeed(activeProfile.id, canonicalTitleKey(session.item.id, session.videoId), clamped);
+          }}
+          activeSid={activeSid}
+          originalLang={originalLang}
+          onShowToast={showToast}
           tracks={tracks}
           addonSubtitles={addonSubtitles}
           addonSubsLoading={addonSubsLoading}
           cacheDuration={cacheDuration}
-          rememberedSubLang={getTitleSubLang(activeProfile.id, session.item.id)}
-          onRememberSubLang={(code) => setTitleSubLang(activeProfile.id, session.item.id, code)}
+          rememberedSubLang={getTitleSubLang(activeProfile.id, canonicalTitleKey(session.item.id, session.videoId))}
+          onRememberSubLang={(code) => setTitleSubLang(activeProfile.id, canonicalTitleKey(session.item.id, session.videoId), code)}
           markers={markers}
           rtxVsrActive={rtxVsrActive}
           rtxVsrPersisted={rtxVsrPersisted}

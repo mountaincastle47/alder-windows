@@ -227,6 +227,10 @@ export const desktopApi = {
       (document.documentElement.style as unknown as { zoom: string }).zoom = String(scale);
     }
   },
+  async setCursorVisible(visible: boolean): Promise<void> {
+    if (!isTauri()) return;
+    await invoke("set_cursor_visible", { visible }).catch(() => {});
+  },
   async getLaunchArgs(): Promise<string[]> {
     if (!isTauri()) return [];
     return invoke<string[]>("get_launch_args");

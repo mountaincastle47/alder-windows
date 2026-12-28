@@ -37,6 +37,11 @@ fn set_ui_scale(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> 
 }
 
 #[tauri::command]
+fn set_cursor_visible(window: tauri::WebviewWindow, visible: bool) -> Result<(), String> {
+    window.set_cursor_visible(visible).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn toggle_pip(window: tauri::WebviewWindow, pip: tauri::State<'_, PipState>) -> Result<bool, String> {
     let mut active = pip.active.lock().unwrap();
     let next = !*active;
@@ -149,6 +154,7 @@ pub fn run() {
             settings_ini::write_smart_track_prefs,
             settings_ini::set_rtx_vsr_persisted,
             set_ui_scale,
+            set_cursor_visible,
             toggle_pip,
             get_launch_args,
             pick_media_file,
@@ -252,6 +258,7 @@ pub fn run() {
                 }
                 WindowEvent::Focused(focused) => {
                     if !focused {
+                        let _ = window.set_cursor_visible(true);
                         let s = app.state::<AppBehaviorState>().settings.lock().unwrap().clone();
                         if s.pause_on_lost_focus {
                             let mpv = app.state::<Arc<MpvEngine>>().inner().clone();
@@ -262,6 +269,7 @@ pub fn run() {
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } => {
+                    let _ = window.set_cursor_visible(true);
                     let s = app.state::<AppBehaviorState>().settings.lock().unwrap().clone();
                     if !s.close_on_exit {
                         api.prevent_close();
